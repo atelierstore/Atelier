@@ -510,11 +510,27 @@ final class PairingInstallerTests: XCTestCase {
 	func testAnUploadThatWontGoIsLogged() async throws {
 		let device = FakeDevice()
 		device.connection.staging = ["/PublicStaging/atelier-old.ipa": 10]
-		device.connection.removeFailure = RouteAError(step: .upload, code: 9, message: "ObjectNotFound")
+		device.connection.removeFailure = RouteAError(step: .upload, code: 9, message: "Afc(PermDenied)")
 		let (result, events) = try await install(installer(device))
 		XCTAssertEqual(result, .confirmed(version: "2.0"))
-		XCTAssertTrue(events.contains(.log("route A: couldn't remove an earlier upload from iOS's staging folder: ObjectNotFound")), "\(events)")
-		XCTAssertTrue(events.contains(.log("route A: couldn't remove the upload from iOS's staging folder: ObjectNotFound")), "\(events)")
+		XCTAssertTrue(events.contains(.log("route A: couldn't remove an earlier upload from iOS's staging folder: Afc(PermDenied)")), "\(events)")
+		XCTAssertTrue(events.contains(.log("route A: couldn't remove the upload from iOS's staging folder: Afc(PermDenied)")), "\(events)")
+	}
+
+	/// installd removes the upload once it has installed the app, and an
+	/// earlier upload may go between the listing and its removal: neither
+	/// is a failure (Nuvio 1.1.0-beta.4, 29 Nov 2026).
+	func testAnUploadIOSRemovedIsntAFailure() async throws {
+		let device = FakeDevice()
+		device.connection.staging = ["/PublicStaging/atelier-old.ipa": 10]
+		device.connection.removeFailure = RouteAError(step: .upload, code: 8, message: "Afc(ObjectNotFound)")
+		let (result, events) = try await install(installer(device))
+		XCTAssertEqual(result, .confirmed(version: "2.0"))
+		XCTAssertTrue(events.contains(.log("route A: iOS had already removed the upload")), "\(events)")
+		XCTAssertFalse(events.contains { event in
+			if case .log(let line) = event { return line.contains("couldn't remove") || line.contains("earlier upload") }
+			return false
+		}, "\(events)")
 	}
 
 	/// An upload iOS doesn't have all of is sent again, like one that broke

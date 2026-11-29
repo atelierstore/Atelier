@@ -759,6 +759,8 @@ public final class PairingInstaller: Installer {
 					try connection.removeStaged(file.path)
 					removed += file.size
 					count += 1
+				} catch let error as RouteAError where PairingInstaller.isGone(error) {
+					// Gone since it was listed.
 				} catch let error as RouteAError {
 					failure = error.message
 				} catch {
@@ -773,11 +775,16 @@ public final class PairingInstaller: Installer {
 			}
 		}
 
-		/// Removes this install's upload from iOS's staging folder.
+		/// Removes this install's upload from iOS's staging folder, where
+		/// installd leaves it when it doesn't install the app.
 		private func removeUpload(_ remotePath: String, _ connection: any RouteAConnection, _ report: (Event) -> Void) {
 			do {
 				try connection.removeStaged(remotePath)
 				report(.log("route A: removed the upload from iOS's staging folder"))
+			} catch let error as RouteAError where PairingInstaller.isGone(error) {
+				// installd removes it once it has installed the app (Nuvio
+				// 1.1.0-beta.4, 29 Nov 2026).
+				report(.log("route A: iOS had already removed the upload"))
 			} catch let error as RouteAError {
 				report(.log("route A: couldn't remove the upload from iOS's staging folder: \(error.message)"))
 			} catch {
@@ -807,6 +814,11 @@ public final class PairingInstaller: Installer {
 		      let entries = try? ZipReader(data: data).sizes(where: { _ in true })
 		else { return nil }
 		return entries.reduce(0) { $0 + $1.size }
+	}
+
+	/// Whether AFC said the file isn't there: `Afc(ObjectNotFound)`.
+	nonisolated static func isGone(_ error: RouteAError) -> Bool {
+		error.message.contains("ObjectNotFound")
 	}
 
 	nonisolated static func format(_ bytes: Int64) -> String {
