@@ -142,12 +142,29 @@ public struct InstallProblem: Error, Equatable, Sendable, CustomStringConvertibl
 		)
 	}
 
+	/// The numbers go in the detail, as they don't fit in the install bar's
+	/// 2 lines (29 Nov 2026).
 	public static func notEnoughSpace(needed: Int64, available: Int64) -> InstallProblem {
-		let format = { (bytes: Int64) in ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
-		return InstallProblem(
-			"There isn't enough free space. Installing this app needs about \(format(needed)), and \(format(max(available, 0))) is free.",
+		InstallProblem(
+			"There isn't enough free space.",
+			detail: "Installing this app needs about \(format(needed)), and \(format(max(available, 0))) is free.",
 			fix: .freeSpace
 		)
+	}
+
+	/// Route A's check before the upload, which also says why the app
+	/// needs so much more than its download (Nuvio 1.1.0-beta.4, 29 Nov
+	/// 2026).
+	public static func notEnoughSpace(_ space: InstallSpace) -> InstallProblem {
+		var problem = notEnoughSpace(needed: space.needed, available: space.free)
+		problem.detail? += " Signed, it takes \(format(space.ipaSize)), and for a moment there are 3 copies of it: Atelier's, the one sent to iOS and the one iOS unpacks."
+		return problem
+	}
+
+	/// A size as the install's messages give it, with a no-break space
+	/// so the number and its unit stay on one line.
+	static func format(_ bytes: Int64) -> String {
+		ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file).replacingOccurrences(of: " ", with: "\u{00A0}")
 	}
 
 	/// iOS had the whole app and didn't install it (#76). Most often the app
@@ -240,9 +257,12 @@ public struct InstallProblem: Error, Equatable, Sendable, CustomStringConvertibl
 			case .rejected(let why) where why.contains(Self.appIDMismatchCode):
 				self = .appIDMismatch(appName)
 				installedAppID = Self.installedAppID(inRefusal: why)
+			case .rejected(let why) where InstallFailure.isExtractionFailure(why):
+				self.init(failure.description, fix: .freeSpace)
 			case .rejected: self.init(failure.description)
 			case .deviceNotInProfile: self.init(failure.description, fix: .importCertificate)
 			case .dataNotCopied(let why): self = .dataNotCopied(why)
+			case .notEnoughSpace(let space): self = .notEnoughSpace(space)
 			}
 			if let technical = failure.technical { self.technical = technical }
 		case let unavailable as RouteSelector.Unavailable:
@@ -450,10 +470,18 @@ public final class InstallPipeline {
 				move(.cancelled)
 				throw CancellationError()
 			}
-			let problem = InstallProblem(error, appName: info?.name)
+			var problem = InstallProblem(error, appName: info?.name)
 			if problem.fix == .replaceInstalled, let freshFile, let info {
 				refusedPackage = InstallPackage(url: freshFile, info: info)
 			} else if let freshFile {
+				// The signed copy goes, so route A's numbers are what a try
+				// from the start needs: that copy too, and what's free
+				// without it.
+				if case InstallFailure.notEnoughSpace(let space) = error,
+				   let size = (try? freshFile.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) {
+					problem = .notEnoughSpace(space.freeing(size))
+					problem.technical = (error as? InstallFailure)?.technical
+				}
 				try? FileManager.default.removeItem(at: freshFile)
 			}
 			move(.failed(problem))

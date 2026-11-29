@@ -248,6 +248,11 @@ public final class PairingInstaller: Installer {
 		/// being locked (#72); nil when there's none to read, which
 		/// `noPairingFile` says.
 		public var unreadablePairingFile: @MainActor () -> String?
+		/// This iPhone's free space, counting what iOS would clear for
+		/// something the user asked for, as the install's other checks
+		/// count it; nil when unknown, and then the space iOS's file
+		/// service reports, which doesn't count that, is checked.
+		public var freeSpace: @Sendable () -> Int64?
 
 		public init(
 			pairingFile: @escaping @MainActor () -> Data?,
@@ -256,7 +261,8 @@ public final class PairingInstaller: Installer {
 			device: any RouteADevice,
 			profileDevices: @escaping @MainActor (InstallPackage) -> ProfileDevices?,
 			noteUDID: @escaping @MainActor (String) -> Void = { _ in },
-			unreadablePairingFile: @escaping @MainActor () -> String? = { nil }
+			unreadablePairingFile: @escaping @MainActor () -> String? = { nil },
+			freeSpace: @escaping @Sendable () -> Int64? = { nil }
 		) {
 			self.pairingFile = pairingFile
 			self.network = network
@@ -265,6 +271,7 @@ public final class PairingInstaller: Installer {
 			self.profileDevices = profileDevices
 			self.noteUDID = noteUDID
 			self.unreadablePairingFile = unreadablePairingFile
+			self.freeSpace = freeSpace
 		}
 	}
 
@@ -275,6 +282,9 @@ public final class PairingInstaller: Installer {
 	var vpnPoll: Duration = .milliseconds(500)
 	/// One upload in ten lost its connection in the spike; the retry worked.
 	nonisolated static let uploadAttempts = 2
+	/// Room left over after the upload and installd's unpacked copy, as
+	/// the pipeline's check before an install leaves.
+	nonisolated static let spaceMargin: Int64 = 64 << 20
 
 	public static let noPairingFile = "This needs Atelier's setup. Finish it in Settings › Installs."
 
@@ -316,7 +326,8 @@ public final class PairingInstaller: Installer {
 			device: dependencies.device,
 			pairing: pairing,
 			package: package,
-			devices: dependencies.profileDevices(package)
+			devices: dependencies.profileDevices(package),
+			freeSpace: dependencies.freeSpace
 		)
 		let (stream, continuation) = AsyncStream.makeStream(of: Job.Event.self)
 		let flag = job.cancelled
@@ -591,17 +602,20 @@ public final class PairingInstaller: Installer {
 		let pairing: Data
 		let package: InstallPackage
 		let devices: ProfileDevices?
+		let freeSpace: @Sendable () -> Int64?
 		let cancelled = CancelFlag()
 
-		init(device: any RouteADevice, pairing: Data, package: InstallPackage, devices: ProfileDevices?) {
+		init(device: any RouteADevice, pairing: Data, package: InstallPackage, devices: ProfileDevices?, freeSpace: @escaping @Sendable () -> Int64? = { nil }) {
 			self.device = device
 			self.pairing = pairing
 			self.package = package
 			self.devices = devices
+			self.freeSpace = freeSpace
 		}
 
-		/// Connects, checks the device, uploads (once more if the upload
-		/// breaks off), installs and reads back the installed version.
+		/// Connects, checks the device and its free space, uploads (once
+		/// more if the upload breaks off), installs and reads back the
+		/// installed version.
 		func run(_ report: (Event) -> Void) throws -> String? {
 			let started = Date.now
 			let size = (try? package.url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
@@ -613,7 +627,8 @@ public final class PairingInstaller: Installer {
 				if attempt == 1 {
 					try checkDevice(connection, report)
 					removeEarlierUploads(connection, report)
-					reportFreeSpace(connection, report)
+					let reported = reportFreeSpace(connection, report)
+					try checkSpace(size: size, free: freeSpace() ?? reported, report)
 				}
 				try checkCancelled()
 
@@ -661,7 +676,7 @@ public final class PairingInstaller: Installer {
 					// as the App ID of the app iOS won't replace (#99).
 					report(.log("route A: installd didn't install it: \(error.message.isEmpty ? "no message" : error.message) (idevice code \(error.code))"))
 					// With the upload still there, as when installd unpacked it.
-					reportFreeSpace(connection, report)
+					_ = reportFreeSpace(connection, report)
 					throw error
 				}
 				report(.log(String(format: "route A: installd reported success after %.1f s", Date.now.timeIntervalSince(started))))
@@ -708,10 +723,25 @@ public final class PairingInstaller: Installer {
 			throw RouteAError(step: .upload, code: 0, message: "iOS has \(staged) of the \(size) bytes sent")
 		}
 
-		/// Logs the device's free space, when the connection can read it.
-		private func reportFreeSpace(_ connection: any RouteAConnection, _ report: (Event) -> Void) {
-			guard let free = try? connection.freeSpace() else { return }
+		/// Logs the device's free space, when the connection can read it,
+		/// and returns it.
+		private func reportFreeSpace(_ connection: any RouteAConnection, _ report: (Event) -> Void) -> Int64? {
+			guard let free = try? connection.freeSpace() else { return nil }
 			report(.log("route A: this \(ThisDevice.name) has \(PairingInstaller.format(free)) free"))
+			return free
+		}
+
+		/// Stops before the upload when `free` hasn't room for it, the copy
+		/// installd unpacks from it and a margin: once installd runs out,
+		/// it says only "Could not extract archive", after the whole upload
+		/// (Nuvio 1.1.0-beta.4, 29 Nov 2026). Goes ahead when the space
+		/// isn't known.
+		private func checkSpace(size: Int64, free: Int64?, _ report: (Event) -> Void) throws {
+			guard size > 0, let free else { return }
+			let unpacked = PairingInstaller.unpackedSize(of: package.url) ?? size
+			let space = InstallSpace(ipaSize: size, needed: size + unpacked + PairingInstaller.spaceMargin, free: free)
+			report(.log("route A: \(space)"))
+			if space.free < space.needed { throw InstallFailure.notEnoughSpace(space) }
 		}
 
 		/// Removes the uploads earlier installs left in iOS's staging folder:
@@ -767,6 +797,16 @@ public final class PairingInstaller: Installer {
 	nonisolated static func isUpload(_ path: String) -> Bool {
 		let name = (path as NSString).lastPathComponent
 		return name.hasPrefix("atelier-") && name.hasSuffix(".ipa")
+	}
+
+	/// The app's size once unpacked, as its IPA's central directory has
+	/// it: about the IPA's own size for Atelier's stored IPAs, more for a
+	/// compressed one. Nil when it can't be read, as for ZIP64.
+	nonisolated static func unpackedSize(of ipa: URL) -> Int64? {
+		guard let data = try? Data(contentsOf: ipa, options: .alwaysMapped),
+		      let entries = try? ZipReader(data: data).sizes(where: { _ in true })
+		else { return nil }
+		return entries.reduce(0) { $0 + $1.size }
 	}
 
 	nonisolated static func format(_ bytes: Int64) -> String {

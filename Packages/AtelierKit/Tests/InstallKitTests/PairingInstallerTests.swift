@@ -170,6 +170,8 @@ final class PairingInstallerTests: XCTestCase {
 	private var checked: [InstallPackage] = []
 	private var noted: [String] = []
 	private var unreadable: String?
+	/// This iPhone's free space as the app reads it; nil when unknown.
+	private var localFree: Int64?
 	private var ipa: URL!
 
 	override func setUp() async throws {
@@ -182,6 +184,7 @@ final class PairingInstallerTests: XCTestCase {
 	}
 
 	private func installer(_ device: FakeDevice) -> PairingInstaller {
+		let localFree = localFree
 		let installer = PairingInstaller(.init(
 			pairingFile: { self.pairing },
 			network: { self.statuses.count > 1 ? self.statuses.removeFirst() : self.statuses[0] },
@@ -195,7 +198,8 @@ final class PairingInstallerTests: XCTestCase {
 				return self.devices
 			},
 			noteUDID: { self.noted.append($0) },
-			unreadablePairingFile: { self.unreadable }
+			unreadablePairingFile: { self.unreadable },
+			freeSpace: { localFree }
 		))
 		installer.vpnWait = .milliseconds(200)
 		installer.vpnPoll = .milliseconds(10)
@@ -534,6 +538,96 @@ final class PairingInstallerTests: XCTestCase {
 		XCTAssertFalse(PairingInstaller.isUpload("/PublicStaging/atelier-probe.bin"))
 		XCTAssertFalse(PairingInstaller.isUpload("/PublicStaging/pymobiledevice3.ipa"))
 		XCTAssertFalse(PairingInstaller.isUpload("/PublicStaging/com.example.app/app.ipa"))
+	}
+
+	// MARK: Free space before the upload (Nuvio 1.1.0-beta.4, 29 Nov 2026)
+
+	/// With no room for the upload and installd's unpacked copy, nothing is
+	/// sent: earlier uploads are removed first, as they may be what's
+	/// taking the room.
+	func testStopsBeforeTheUploadWithoutRoomForItAndTheUnpackedCopy() async {
+		let device = FakeDevice()
+		device.connection.staging = ["/PublicStaging/atelier-old.ipa": 283_356_213]
+		localFree = 100
+		let space = InstallSpace(ipaSize: 10, needed: 10 + 10 + PairingInstaller.spaceMargin, free: 100)
+		var events: [InstallEvent] = []
+		do {
+			_ = try await installer(device).install(package) { events.append($0) }
+			XCTFail("expected a failure")
+		} catch {
+			XCTAssertEqual(error as? InstallFailure, .notEnoughSpace(space))
+		}
+		XCTAssertEqual(device.connection.calls, ["udid", "list staging", "remove /PublicStaging/atelier-old.ipa", "free", "close"])
+		XCTAssertEqual(device.connection.staging, [:])
+		XCTAssertTrue(events.contains(.log("route A: \(space)")), "\(events)")
+	}
+
+	/// The space the app reads counts what iOS would clear, as the other
+	/// checks do, so it goes ahead where iOS's file service says less.
+	func testChecksTheSpaceTheAppReads() async throws {
+		let device = FakeDevice()
+		device.connection.staging = [:]
+		device.connection.free = 100
+		localFree = 1 << 30
+		let (result, _) = try await install(installer(device))
+		XCTAssertEqual(result, .confirmed(version: "2.0"))
+	}
+
+	/// Without it, the space iOS's file service reports.
+	func testChecksTheSpaceIOSReportsWhenTheAppCantReadIt() async {
+		let device = FakeDevice()
+		device.connection.staging = [:]
+		device.connection.free = 100
+		do {
+			_ = try await install(installer(device))
+			XCTFail("expected a failure")
+		} catch {
+			XCTAssertEqual(error as? InstallFailure, .notEnoughSpace(InstallSpace(ipaSize: 10, needed: 20 + PairingInstaller.spaceMargin, free: 100)))
+		}
+		XCTAssertFalse(device.connection.calls.contains("upload"))
+	}
+
+	/// installd unpacks the whole app, which a compressed IPA's central
+	/// directory has.
+	func testCountsTheAppUnpacked() async throws {
+		try Self.zip(claiming: 500 << 20).write(to: ipa)
+		let size = Int64(try Data(contentsOf: ipa).count)
+		XCTAssertEqual(PairingInstaller.unpackedSize(of: ipa), 500 << 20)
+		let device = FakeDevice()
+		device.connection.staging = [:]
+		localFree = 500 << 20
+		do {
+			_ = try await install(installer(device))
+			XCTFail("expected a failure")
+		} catch {
+			XCTAssertEqual(error as? InstallFailure, .notEnoughSpace(InstallSpace(ipaSize: size, needed: size + (500 << 20) + PairingInstaller.spaceMargin, free: 500 << 20)))
+		}
+	}
+
+	/// The one refusal installd gives when it runs out of space unpacking
+	/// the app.
+	func testSaysAnUnpackFailureIsProbablySpace() {
+		let refusal = "UnknownErrorType(\"PackageExtractionFailed (Could not extract archive)\")"
+		XCTAssertEqual(InstallFailure.rejected(refusal).description, "iOS couldn't unpack the app, probably for lack of space.")
+		XCTAssertEqual(InstallFailure.rejected("ApplicationVerificationFailed").description, "iOS wouldn't install the app. The install log has iOS's reason.")
+	}
+
+	/// A ZIP with one entry, `Payload/Example.app/Example`, whose central
+	/// directory says it unpacks to `size` bytes.
+	private static func zip(claiming size: Int) -> Data {
+		var out = Data()
+		func le16(_ v: Int) { withUnsafeBytes(of: UInt16(v).littleEndian) { out.append(contentsOf: $0) } }
+		func le32(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { out.append(contentsOf: $0) } }
+		let name = Data("Payload/Example.app/Example".utf8)
+		let data = Data("x".utf8)
+		le32(0x0403_4B50); le16(20); le16(0); le16(8); le16(0); le16(0); le32(0)
+		le32(data.count); le32(size); le16(name.count); le16(0); out.append(name); out.append(data)
+		let table = out.count
+		le32(0x0201_4B50); le16(20); le16(20); le16(0); le16(8); le16(0); le16(0); le32(0)
+		le32(data.count); le32(size); le16(name.count); le16(0); le16(0); le16(0); le16(0); le32(0); le32(0); out.append(name)
+		let tableSize = out.count - table
+		le32(0x0605_4B50); le16(0); le16(0); le16(1); le16(1); le32(tableSize); le32(table); le16(0)
+		return out
 	}
 
 	func testTheVersionInstalldListsIsTheOneConfirmed() async throws {
