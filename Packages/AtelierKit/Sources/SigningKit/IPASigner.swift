@@ -71,6 +71,7 @@ struct IPASigner: Sendable {
 		guard manager.fileExists(atPath: app.appendingPathComponent("Info.plist").path) else {
 			throw SigningError.corruptArchive("the app has no Info.plist")
 		}
+		Self.removeLeftovers(in: workRoot)
 		let job = workRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
 		let payload = job.appendingPathComponent("Payload", isDirectory: true)
 		try manager.createDirectory(at: payload, withIntermediateDirectories: true)
@@ -93,6 +94,26 @@ struct IPASigner: Sendable {
 		return destination
 	}
 
+	/// Removes the work folders of jobs that never finished, as when
+	/// Atelier was closed while signing: an unpacked app and part of its
+	/// IPA, which iOS clears from the temporary folder only now and then
+	/// (Nuvio 1.1.0-beta.4, 29 Nov 2026). Jobs run one at a time, so any
+	/// folder there is a leftover; one changed in the last ten minutes is
+	/// kept all the same, in case another process signs into the same
+	/// folder, as tests run in parallel can.
+	static func removeLeftovers(in workRoot: URL, now: Date = Date()) {
+		let manager = FileManager.default
+		let folders = (try? manager.contentsOfDirectory(at: workRoot, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+		for folder in folders {
+			let modified = (try? folder.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+			guard now.timeIntervalSince(modified) > leftoverAge else { continue }
+			try? manager.removeItem(at: folder)
+		}
+	}
+
+	/// How long a work folder goes unchanged before it counts as a leftover.
+	static let leftoverAge: TimeInterval = 10 * 60
+
 	/// The bytes of the regular files in `folder` and below.
 	static func size(of folder: URL) -> Int64 {
 		let manager = FileManager.default
@@ -113,6 +134,7 @@ struct IPASigner: Sendable {
 	) throws -> SignedIPA {
 		try cancellation.check()
 		let manager = FileManager.default
+		Self.removeLeftovers(in: workRoot)
 		let job = workRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
 		try manager.createDirectory(at: job, withIntermediateDirectories: true)
 		defer { try? manager.removeItem(at: job) }

@@ -620,6 +620,27 @@ final class IPASignerTests: XCTestCase {
 		assertCleanedUp()
 	}
 
+	/// A job removes the work folders of jobs that never finished, as when
+	/// Atelier was closed while signing, but not one changed in the last
+	/// ten minutes (Nuvio 1.1.0-beta.4, 29 Nov 2026).
+	func testRemovesWorkFoldersLeftByJobsThatNeverFinished() async throws {
+		let manager = FileManager.default
+		let old = work.appendingPathComponent("OLD-JOB", isDirectory: true)
+		let recent = work.appendingPathComponent("RECENT-JOB", isDirectory: true)
+		for leftover in [old, recent] {
+			try manager.createDirectory(at: leftover.appendingPathComponent("Payload"), withIntermediateDirectories: true)
+			try Data(count: 100).write(to: leftover.appendingPathComponent("Signed.ipa"))
+		}
+		try manager.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -IPASigner.leftoverAge - 60)], ofItemAtPath: old.path)
+
+		let ipa = try Fixture.ipa(try Fixture.appFiles(), in: folder)
+		_ = try await sign(ipa, with: signer())
+		XCTAssertEqual(try manager.contentsOfDirectory(atPath: work.path), ["RECENT-JOB"])
+
+		IPASigner.removeLeftovers(in: work, now: Date(timeIntervalSinceNow: IPASigner.leftoverAge + 60))
+		assertCleanedUp()
+	}
+
 	func testStopsWhenCancelled() async throws {
 		let ipa = try Fixture.ipa(try Fixture.appFiles(), in: folder)
 		let engine = FakeEngine()
