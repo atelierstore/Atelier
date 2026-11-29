@@ -17,6 +17,17 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "0.8.1",
+          "marketingVersion": "0.8.1-alpha",
+          "buildVersion": "1195",
+          "date": "2026-11-29T18:48:56Z",
+          "localizedDescription": "Share a link to an .ipa from any app and Atelier installs it, and signing in with a free Apple ID works again, after Apple started refusing Atelier's sign-ins on 20 November. Atelier says when Apple's own servers are failing, an Apple ID that gets its codes by text gets one text instead of two, and installs over LocalDevVPN check for free space first and no longer leave failed copies taking up space.",
+          "downloadURL": "https://github.com/atelierstore/Atelier/releases/download/v0.8.1-alpha/Atelier-0.8.1-alpha.ipa",
+          "size": 13172648,
+          "sha256": "bd9290f967b8f17afd9c266a0d8b88df94972bea87dc2361ddcbb399f9c956b8",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.8.0",
           "marketingVersion": "0.8.0-alpha",
           "buildVersion": "1166",
@@ -61,6 +72,14 @@
     }
   ],
   "news": [
+    {
+      "identifier": "release-0.8.1-alpha",
+      "title": "Atelier 0.8.1-alpha is out",
+      "caption": "Share a link to an .ipa from any app and Atelier installs it, and signing in with a free Apple ID works again, after Apple started refusing Atelier's sign-ins on 20 November. Atelier says when Apple's own servers are failing, an Apple ID that gets its codes by text gets one text instead of two, and installs over LocalDevVPN check for free space first and no longer leave failed copies taking up space.",
+      "date": "2026-11-29T18:48:56Z",
+      "tintColor": "4B8B65",
+      "appID": "com.atelier.app"
+    },
     {
       "identifier": "release-0.8.0-alpha",
       "title": "Atelier 0.8.0-alpha is out",
