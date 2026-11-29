@@ -27,6 +27,46 @@ final class FakeConnection: RouteAConnection {
 		if isCancelled() { throw CancellationError() }
 		if !uploadFailures.isEmpty { throw uploadFailures.removeFirst() }
 		progress(10)
+		if staging != nil {
+			staging?[remotePath] = (try? FileManager.default.attributesOfItem(atPath: ipa.path)[.size] as? NSNumber)?.int64Value ?? 0
+		}
+	}
+
+	/// iOS's staging folder, by path, with each file's size, when the
+	/// connection can reach it through AFC; nil for one that can't.
+	var staging: [String: Int64]?
+	var free: Int64 = 1 << 30
+	/// The sizes iOS gives uploads, in order, in place of what was sent.
+	var stagedSizes: [Int64] = []
+	var removeFailure: RouteAError?
+
+	private func noStaging() -> RouteAError {
+		RouteAError(step: .upload, code: 0, message: "no AFC in this stand-in")
+	}
+
+	func freeSpace() throws -> Int64 {
+		guard staging != nil else { throw noStaging() }
+		calls.append("free")
+		return free
+	}
+
+	func stagedFiles() throws -> [StagedFile] {
+		guard let staging else { throw noStaging() }
+		calls.append("list staging")
+		return staging.sorted { $0.key < $1.key }.map { StagedFile(path: $0.key, size: $0.value) }
+	}
+
+	func stagedSize(of remotePath: String) throws -> Int64 {
+		guard let size = staging?[remotePath] else { throw noStaging() }
+		calls.append("size")
+		return stagedSizes.isEmpty ? size : stagedSizes.removeFirst()
+	}
+
+	func removeStaged(_ remotePath: String) throws {
+		guard staging != nil else { throw noStaging() }
+		calls.append("remove \(remotePath)")
+		if let removeFailure { throw removeFailure }
+		staging?[remotePath] = nil
 	}
 
 	/// Failures opening installd's service, one per attempt, in order.
@@ -394,6 +434,106 @@ final class PairingInstallerTests: XCTestCase {
 			XCTAssertEqual(error as? InstallFailure, .rejected(refusal))
 		}
 		XCTAssertTrue(events.contains(.log("route A: installd didn't install it: \(refusal) (idevice code 15)")), "\(events)")
+	}
+
+	// MARK: iOS's staging folder (Nuvio 1.1.0-beta.4, 29 Nov 2026)
+
+	/// The upload is removed once installd is done with it, after the
+	/// installed version is read, and the free space is logged before the
+	/// upload.
+	func testRemovesTheUploadAfterTheInstall() async throws {
+		let device = FakeDevice()
+		device.connection.staging = [:]
+		device.connection.free = 950_000_000
+		let (result, events) = try await install(installer(device))
+		XCTAssertEqual(result, .confirmed(version: "2.0"))
+		XCTAssertEqual(device.connection.staging, [:])
+		let calls = device.connection.calls.map { $0.hasPrefix("remove /PublicStaging/atelier-") ? "remove upload" : $0 }
+		XCTAssertEqual(calls, ["udid", "list staging", "free", "prepare", "upload", "size", "install", "lookup com.example.app", "remove upload", "close"])
+		XCTAssertTrue(events.contains(.log("route A: this \(ThisDevice.name) has \(PairingInstaller.format(950_000_000)) free")), "\(events)")
+		XCTAssertTrue(events.contains(.log("route A: removed the upload from iOS's staging folder")), "\(events)")
+	}
+
+	/// When installd can't unpack the app, the log says how much space was
+	/// left, and the upload is removed all the same.
+	func testRemovesTheUploadAndLogsTheSpaceWhenInstalldRefusesIt() async {
+		let refusal = "UnknownErrorType(\"PackageExtractionFailed (Could not extract archive)\")"
+		let device = FakeDevice()
+		device.connection.staging = [:]
+		device.connection.installFailure = RouteAError(step: .install, code: 15, message: refusal)
+		var events: [InstallEvent] = []
+		do {
+			_ = try await installer(device).install(package) { events.append($0) }
+			XCTFail("expected a failure")
+		} catch {
+			XCTAssertEqual(error as? InstallFailure, .rejected(refusal))
+		}
+		XCTAssertEqual(device.connection.staging, [:])
+		let lines = events.compactMap { event -> String? in
+			if case .log(let line) = event { return line }
+			return nil
+		}
+		let free = "route A: this \(ThisDevice.name) has \(PairingInstaller.format(1 << 30)) free"
+		XCTAssertEqual(lines.filter { $0 == free }.count, 2, "before the upload and after the refusal: \(lines)")
+		XCTAssertEqual(lines.suffix(3), [
+			"route A: installd didn't install it: \(refusal) (idevice code 15)",
+			free,
+			"route A: removed the upload from iOS's staging folder",
+		])
+	}
+
+	/// Atelier's uploads that earlier installs left are removed before the
+	/// upload; other tools' files stay.
+	func testRemovesEarlierUploadsBeforeUploading() async throws {
+		let device = FakeDevice()
+		device.connection.staging = [
+			"/PublicStaging/atelier-4F1C2B9E-0000-4000-8000-000000000001.ipa": 283_356_213,
+			"/PublicStaging/atelier-spike-4F1C2B9E-0000-4000-8000-000000000002.ipa": 230_755_607,
+			"/PublicStaging/atelier-probe.bin": 8 << 20,
+			"/PublicStaging/pymobiledevice3.ipa": 5_000_000,
+		]
+		let (result, events) = try await install(installer(device))
+		XCTAssertEqual(result, .confirmed(version: "2.0"))
+		XCTAssertEqual(device.connection.staging, [
+			"/PublicStaging/atelier-probe.bin": 8 << 20,
+			"/PublicStaging/pymobiledevice3.ipa": 5_000_000,
+		])
+		XCTAssertTrue(events.contains(.log("route A: removed 2 earlier uploads from iOS's staging folder (\(PairingInstaller.format(514_111_820)))")), "\(events)")
+	}
+
+	/// An earlier upload that won't go is logged, and doesn't stop the
+	/// install; nor does this install's own.
+	func testAnUploadThatWontGoIsLogged() async throws {
+		let device = FakeDevice()
+		device.connection.staging = ["/PublicStaging/atelier-old.ipa": 10]
+		device.connection.removeFailure = RouteAError(step: .upload, code: 9, message: "ObjectNotFound")
+		let (result, events) = try await install(installer(device))
+		XCTAssertEqual(result, .confirmed(version: "2.0"))
+		XCTAssertTrue(events.contains(.log("route A: couldn't remove an earlier upload from iOS's staging folder: ObjectNotFound")), "\(events)")
+		XCTAssertTrue(events.contains(.log("route A: couldn't remove the upload from iOS's staging folder: ObjectNotFound")), "\(events)")
+	}
+
+	/// An upload iOS doesn't have all of is sent again, like one that broke
+	/// off, and the partial one is removed.
+	func testAnUploadIOSDoesntHaveAllOfIsSentAgain() async throws {
+		let device = FakeDevice()
+		device.connection.staging = [:]
+		device.connection.stagedSizes = [4]
+		let (result, events) = try await install(installer(device))
+		XCTAssertEqual(result, .confirmed(version: "2.0"))
+		XCTAssertEqual(device.connects, 2)
+		XCTAssertEqual(device.connection.calls.filter { $0 == "upload" }.count, 2)
+		XCTAssertEqual(device.connection.calls.filter { $0.hasPrefix("remove ") }.count, 2)
+		XCTAssertEqual(device.connection.staging, [:])
+		XCTAssertTrue(events.contains(.log("route A: the upload broke off (iOS has 4 of the 10 bytes sent); trying again")), "\(events)")
+	}
+
+	func testOnlyAteliersUploadsCount() {
+		XCTAssertTrue(PairingInstaller.isUpload(PairingInstaller.stagingPath()))
+		XCTAssertTrue(PairingInstaller.isUpload("/PublicStaging/atelier-spike-4F1C2B9E-0000-4000-8000-000000000002.ipa"))
+		XCTAssertFalse(PairingInstaller.isUpload("/PublicStaging/atelier-probe.bin"))
+		XCTAssertFalse(PairingInstaller.isUpload("/PublicStaging/pymobiledevice3.ipa"))
+		XCTAssertFalse(PairingInstaller.isUpload("/PublicStaging/com.example.app/app.ipa"))
 	}
 
 	func testTheVersionInstalldListsIsTheOneConfirmed() async throws {

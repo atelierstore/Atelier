@@ -48,6 +48,7 @@ struct IDeviceRouteA: RouteADevice {
 		private let handshake: OpaquePointer?
 		private var installer: OpaquePointer?
 		private var profileAgent: OpaquePointer?
+		private var media: OpaquePointer?
 
 		init(adapter: OpaquePointer?, handshake: OpaquePointer?) {
 			self.adapter = adapter
@@ -101,6 +102,52 @@ struct IDeviceRouteA: RouteADevice {
 		func prepareInstall() throws {
 			// Counted as the upload's, so a failure is tried again with it.
 			_ = try installationProxy(.upload)
+		}
+
+		/// AFC's FSFreeBytes: the free space on the volume of iOS's media
+		/// folder, which installd unpacks onto too.
+		func freeSpace() throws -> Int64 {
+			let afc = try mediaFiles()
+			var info = AfcDeviceInfo()
+			try check(afc_get_device_info(afc, &info), .upload)
+			defer { afc_device_info_free(&info) }
+			return Int64(info.free_bytes)
+		}
+
+		func stagedFiles() throws -> [StagedFile] {
+			let afc = try mediaFiles()
+			var entries: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+			var count = 0
+			try check(afc_list_directory(afc, "/PublicStaging", &entries, &count), .upload)
+			guard let entries else { return [] }
+			defer { free(entries) }
+			var names: [String] = []
+			for index in 0..<count {
+				guard let entry = entries[index] else { continue }
+				names.append(String(cString: entry))
+				idevice_string_free(entry)
+			}
+			return names.filter { $0 != "." && $0 != ".." }.compactMap { name in
+				let path = "/PublicStaging/\(name)"
+				var info = AfcFileInfo()
+				guard (try? check(afc_get_file_info(afc, path, &info), .upload)) != nil else { return nil }
+				defer { afc_file_info_free(&info) }
+				guard info.st_ifmt.map({ String(cString: $0) }) == "S_IFREG" else { return nil }
+				return StagedFile(path: path, size: Int64(info.size))
+			}
+		}
+
+		func stagedSize(of remotePath: String) throws -> Int64 {
+			let afc = try mediaFiles()
+			var info = AfcFileInfo()
+			try check(afc_get_file_info(afc, remotePath, &info), .upload)
+			defer { afc_file_info_free(&info) }
+			return Int64(info.size)
+		}
+
+		func removeStaged(_ remotePath: String) throws {
+			let afc = try mediaFiles()
+			try check(afc_remove_path(afc, remotePath), .upload)
 		}
 
 		func install(remotePath: String, progress: (Int) -> Void) throws {
@@ -251,6 +298,8 @@ struct IDeviceRouteA: RouteADevice {
 			installer = nil
 			misagent_client_free(profileAgent)
 			profileAgent = nil
+			afc_client_free(media)
+			media = nil
 			rsd_handshake_free(handshake)
 			adapter_free(adapter)
 		}
@@ -260,6 +309,16 @@ struct IDeviceRouteA: RouteADevice {
 			var client: OpaquePointer?
 			try check(installation_proxy_connect_rsd(adapter, handshake, &client), step)
 			installer = client
+			return client
+		}
+
+		/// AFC on iOS's media folder, for the staging folder and the free
+		/// space. The upload opens its own.
+		private func mediaFiles() throws -> OpaquePointer? {
+			if let media { return media }
+			var client: OpaquePointer?
+			try check(afc_client_connect_rsd(adapter, handshake, &client), .upload)
+			media = client
 			return client
 		}
 
