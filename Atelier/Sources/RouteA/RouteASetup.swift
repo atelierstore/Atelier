@@ -476,6 +476,11 @@ final class RouteASetup {
 				// It's there, but iOS keeps it closed while the iPhone is locked.
 				guard let store = self?.store, store.exists, !UIApplication.shared.isProtectedDataAvailable else { return nil }
 				return "The pairing file can't be read while this \(ThisDevice.name) is locked. Unlock it, then try again."
+			},
+			freeSpace: {
+				// As the install's other checks count it.
+				let values = try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+				return values?.volumeAvailableCapacityForImportantUsage
 			}
 		))
 	}

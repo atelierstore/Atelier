@@ -403,6 +403,42 @@ final class InstallPipelineTests: XCTestCase {
 		XCTAssertTrue(installer.installed.isEmpty)
 	}
 
+	/// The numbers don't fit in the install bar's 2 lines, so they're in
+	/// the detail (29 Nov 2026).
+	func testSaysHowMuchSpaceUnderTheMessage() {
+		let problem = InstallProblem.notEnoughSpace(needed: 917_047_063, available: 740_000_000)
+		XCTAssertEqual(problem.message, "There isn't enough free space.")
+		XCTAssertEqual(problem.detail, "Installing this app needs about 917\u{00A0}MB, and 740\u{00A0}MB is free.")
+		XCTAssertEqual(problem.fix, .freeSpace)
+	}
+
+	/// Route A's check before the upload counts the signed copy, which goes
+	/// once the install stops, so its numbers are what a try from the start
+	/// needs (Nuvio 1.1.0-beta.4, 29 Nov 2026).
+	func testRouteASpaceCountsTheSignedCopy() async throws {
+		let space = InstallSpace(ipaSize: 283_356_213, needed: 633_690_850, free: 456_600_000)
+		installer.failure = InstallFailure.notEnoughSpace(space)
+		let file = try ipa()
+		let signedSize = Int64(Data("signed \(file.lastPathComponent)".utf8).count)
+		let pipeline = pipeline()
+		let problem = await problem { try await pipeline.run(.file(file)) }
+		var expected = InstallProblem.notEnoughSpace(space.freeing(signedSize))
+		expected.technical = space.description
+		XCTAssertEqual(problem, expected)
+		XCTAssertEqual(problem?.fix, .freeSpace)
+		XCTAssertEqual(problem?.message, "There isn't enough free space.")
+		XCTAssertEqual(problem?.detail, "Installing this app needs about \(InstallProblem.format(633_690_850 + signedSize)), and \(InstallProblem.format(456_600_000 + signedSize)) is free. Signed, it takes \(InstallProblem.format(283_356_213)), and for a moment there are 3 copies of it: Atelier's, the one sent to iOS and the one iOS unpacks.")
+		XCTAssertFalse(FileManager.default.fileExists(atPath: signedFiles[0].path))
+	}
+
+	/// installd's "Could not extract archive" leads to freeing up space.
+	func testAnUnpackFailureLeadsToFreeingUpSpace() {
+		let problem = InstallProblem(InstallFailure.rejected("UnknownErrorType(\"PackageExtractionFailed (Could not extract archive)\")"))
+		XCTAssertEqual(problem.message, "iOS couldn't unpack the app, probably for lack of space.")
+		XCTAssertEqual(problem.fix, .freeSpace)
+		XCTAssertEqual(InstallProblem(InstallFailure.rejected("ApplicationVerificationFailed")).fix, nil)
+	}
+
 	func testAnInstallFailureDeletesTheSignedIPA() async throws {
 		installer.failure = InstallFailure.notStarted
 		let pipeline = pipeline()

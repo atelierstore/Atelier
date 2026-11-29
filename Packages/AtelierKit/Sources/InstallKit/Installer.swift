@@ -65,6 +65,10 @@ public enum InstallFailure: Error, Equatable, CustomStringConvertible {
 	/// Route A: a step around the install failed, such as connecting,
 	/// reading which apps are installed or deleting one.
 	case routeAStep(RouteAError)
+	/// Route A: this iPhone hasn't room for the upload and the copy
+	/// installd unpacks from it, so nothing was sent (Nuvio 1.1.0-beta.4,
+	/// 29 Nov 2026).
+	case notEnoughSpace(InstallSpace)
 
 	public var description: String {
 		let device = ThisDevice.name
@@ -77,6 +81,7 @@ public enum InstallFailure: Error, Equatable, CustomStringConvertible {
 		case .rejected(let why): return Self.refusal(why)
 		case .deviceNotInProfile: return "Your certificate isn't registered for this \(device), so apps signed with it won't open here. Import one that is."
 		case .dataNotCopied(let why): return "Couldn't copy the app's data, so it wasn't deleted: \(why)"
+		case .notEnoughSpace: return "There isn't enough free space."
 		case .routeAStep(let error):
 			switch error.step {
 			case .connect: return "Atelier couldn't connect to iOS. If this keeps happening, pair this \(device) again in Settings › Installs › Setup."
@@ -94,6 +99,7 @@ public enum InstallFailure: Error, Equatable, CustomStringConvertible {
 		switch self {
 		case .connectionLost(let why), .rejected(let why): why
 		case .routeAStep(let error): error.description
+		case .notEnoughSpace(let space): space.description
 		case .couldNotStart, .notStarted, .downloadFailed, .notInstalled, .deviceNotInProfile, .dataNotCopied: nil
 		}
 	}
@@ -113,7 +119,47 @@ public enum InstallFailure: Error, Equatable, CustomStringConvertible {
 		if matches(["0xe8008015", "valid provisioning profile"]) {
 			return "iOS wouldn't install the app: your certificate isn't valid for this \(ThisDevice.name)."
 		}
+		if isExtractionFailure(why) {
+			return "iOS couldn't unpack the app, probably for lack of space."
+		}
 		return "iOS wouldn't install the app. The install log has iOS's reason."
+	}
+
+	/// installd couldn't unpack the upload: "PackageExtractionFailed (Could
+	/// not extract archive)". It gives no more reason than that, and it's
+	/// most often for lack of space, which route A checks for before the
+	/// upload; iOS may count space as free that it can't clear in time
+	/// (Nuvio 1.1.0-beta.4, 29 Nov 2026).
+	public static func isExtractionFailure(_ why: String) -> Bool {
+		why.localizedCaseInsensitiveContains("PackageExtractionFailed")
+			|| why.localizedCaseInsensitiveContains("Could not extract archive")
+	}
+}
+
+/// What route A needs free on this iPhone from the upload on, and what's
+/// free: the upload, the copy installd unpacks from it, and a margin.
+public struct InstallSpace: Equatable, Sendable, CustomStringConvertible {
+	/// The IPA as it's sent to iOS.
+	public var ipaSize: Int64
+	public var needed: Int64
+	public var free: Int64
+
+	public init(ipaSize: Int64, needed: Int64, free: Int64) {
+		self.ipaSize = ipaSize
+		self.needed = needed
+		self.free = free
+	}
+
+	/// Counting a file of `size` that goes once the install stops as free,
+	/// and as needed again for the next try: the signed copy, so the numbers
+	/// are the ones a try from the start needs.
+	public func freeing(_ size: Int64) -> InstallSpace {
+		InstallSpace(ipaSize: ipaSize, needed: needed + size, free: free + size)
+	}
+
+	public var description: String {
+		let format = { (bytes: Int64) in ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+		return "sending and unpacking the app need \(format(needed)), and \(format(free)) is free"
 	}
 }
 

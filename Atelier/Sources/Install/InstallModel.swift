@@ -497,7 +497,25 @@ final class InstallModel {
 		// Signed IPAs aren't kept for reinstalling any more, as they can
 		// quickly fill up the iPhone (29 Oct 2026): those kept
 		// before go.
-		Task.detached(priority: .utility) { Self.deleteKeptSignedIPAs() }
+		Task.detached(priority: .utility) {
+			Self.deleteKeptSignedIPAs()
+			Self.removeLeftoverCopies()
+		}
+	}
+
+	/// Deletes the copies in `madeFolder` that installs closed partway left,
+	/// as when Atelier was closed while installing: a signed copy is as big
+	/// as the app unpacked, and iOS clears the temporary folder only now and
+	/// then (Nuvio 1.1.0-beta.4, 29 Nov 2026). Not those made in the last
+	/// minutes, which an install that started since launch may be using.
+	nonisolated static func removeLeftoverCopies(now: Date = .now) {
+		let manager = FileManager.default
+		let files = (try? manager.contentsOfDirectory(at: madeFolder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+		for file in files {
+			let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+			guard now.timeIntervalSince(modified) > 10 * 60 else { continue }
+			try? manager.removeItem(at: file)
+		}
 	}
 
 	/// Deletes the signed IPA Atelier kept of each app it installed, in
@@ -3368,7 +3386,7 @@ final class InstallModel {
 			let own = SelfUpdate.shared
 			log.append("packing \(own.name) \(own.version)\(own.build.map { " (\($0))" } ?? "") as it runs, to sign it again")
 			do {
-				let ipa = try await SigningKit.pack(app: Bundle.main.bundleURL, outputDirectory: Self.installsFolder)
+				let ipa = try await SigningKit.pack(app: Bundle.main.bundleURL, outputDirectory: Self.madeFolder)
 				packedApp = ipa
 				return .file(ipa)
 			} catch is CancellationError {
@@ -3537,7 +3555,7 @@ final class InstallModel {
 			}
 		}
 		let started = Date.now
-		let signed = try await SigningKit.sign(ipa: ipa, with: identity, options: options, outputDirectory: Self.installsFolder) { step in
+		let signed = try await SigningKit.sign(ipa: ipa, with: identity, options: options, outputDirectory: Self.madeFolder) { step in
 			Task { @MainActor in progress(step) }
 		}
 		// iOS only installs Atelier over itself signed for the App ID it was
@@ -4935,6 +4953,14 @@ final class InstallModel {
 	/// Where picked and signed IPAs wait to be installed.
 	private static var installsFolder: URL {
 		FileManager.default.temporaryDirectory.appending(path: "Installs", directoryHint: .isDirectory)
+	}
+
+	/// What Atelier makes for one install: the signed copy, and its own app
+	/// packed to be signed again (#24). Kept apart from the picked files in
+	/// `installsFolder`, which Install again can use after a relaunch, as
+	/// none of these is needed after the launch it's made in.
+	nonisolated private static var madeFolder: URL {
+		FileManager.default.temporaryDirectory.appending(path: "Installs/Made", directoryHint: .isDirectory)
 	}
 
 	/// Copies the picked file into Atelier's temporary folder, where the

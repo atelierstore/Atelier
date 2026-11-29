@@ -92,6 +92,16 @@ public protocol RouteAConnection: AnyObject {
 	/// too, as a property list of bundle ID → name and SBAppTags: what the
 	/// App Library is worked out from.
 	func homeScreenApps() throws -> Data
+	/// The free space on the iPhone, in bytes, as AFC reports it: the
+	/// volume both iOS's staging folder and installd's unpacked copy are on.
+	func freeSpace() throws -> Int64
+	/// The files in iOS's staging folder (`/PublicStaging`), by path, with
+	/// their sizes.
+	func stagedFiles() throws -> [StagedFile]
+	/// The size of the file at `remotePath` in iOS's staging folder.
+	func stagedSize(of remotePath: String) throws -> Int64
+	/// Removes the file at `remotePath` from iOS's staging folder.
+	func removeStaged(_ remotePath: String) throws
 	/// Each of `bundleIDs`' Home Screen icon, as SpringBoard gives it, as a
 	/// property list of bundle ID → PNG data, without the ones it has no
 	/// icon for.
@@ -135,6 +145,34 @@ public extension RouteAConnection {
 
 	func homeScreenIcons(_ bundleIDs: [String]) throws -> Data {
 		throw RouteAError(step: .homeScreen, code: 0, message: "this connection can't get icons")
+	}
+
+	func freeSpace() throws -> Int64 {
+		throw RouteAError(step: .upload, code: 0, message: "this connection can't read the free space")
+	}
+
+	func stagedFiles() throws -> [StagedFile] {
+		throw RouteAError(step: .upload, code: 0, message: "this connection can't list the staging folder")
+	}
+
+	func stagedSize(of remotePath: String) throws -> Int64 {
+		throw RouteAError(step: .upload, code: 0, message: "this connection can't read a staged file's size")
+	}
+
+	func removeStaged(_ remotePath: String) throws {
+		throw RouteAError(step: .upload, code: 0, message: "this connection can't remove a staged file")
+	}
+}
+
+/// A file in iOS's staging folder (`RouteAConnection.stagedFiles`).
+public struct StagedFile: Equatable, Sendable {
+	/// From the root of iOS's media folder, as `/PublicStaging/<name>`.
+	public var path: String
+	public var size: Int64
+
+	public init(path: String, size: Int64) {
+		self.path = path
+		self.size = size
 	}
 }
 
@@ -210,6 +248,11 @@ public final class PairingInstaller: Installer {
 		/// being locked (#72); nil when there's none to read, which
 		/// `noPairingFile` says.
 		public var unreadablePairingFile: @MainActor () -> String?
+		/// This iPhone's free space, counting what iOS would clear for
+		/// something the user asked for, as the install's other checks
+		/// count it; nil when unknown, and then the space iOS's file
+		/// service reports, which doesn't count that, is checked.
+		public var freeSpace: @Sendable () -> Int64?
 
 		public init(
 			pairingFile: @escaping @MainActor () -> Data?,
@@ -218,7 +261,8 @@ public final class PairingInstaller: Installer {
 			device: any RouteADevice,
 			profileDevices: @escaping @MainActor (InstallPackage) -> ProfileDevices?,
 			noteUDID: @escaping @MainActor (String) -> Void = { _ in },
-			unreadablePairingFile: @escaping @MainActor () -> String? = { nil }
+			unreadablePairingFile: @escaping @MainActor () -> String? = { nil },
+			freeSpace: @escaping @Sendable () -> Int64? = { nil }
 		) {
 			self.pairingFile = pairingFile
 			self.network = network
@@ -227,6 +271,7 @@ public final class PairingInstaller: Installer {
 			self.profileDevices = profileDevices
 			self.noteUDID = noteUDID
 			self.unreadablePairingFile = unreadablePairingFile
+			self.freeSpace = freeSpace
 		}
 	}
 
@@ -237,6 +282,9 @@ public final class PairingInstaller: Installer {
 	var vpnPoll: Duration = .milliseconds(500)
 	/// One upload in ten lost its connection in the spike; the retry worked.
 	nonisolated static let uploadAttempts = 2
+	/// Room left over after the upload and installd's unpacked copy, as
+	/// the pipeline's check before an install leaves.
+	nonisolated static let spaceMargin: Int64 = 64 << 20
 
 	public static let noPairingFile = "This needs Atelier's setup. Finish it in Settings › Installs."
 
@@ -278,7 +326,8 @@ public final class PairingInstaller: Installer {
 			device: dependencies.device,
 			pairing: pairing,
 			package: package,
-			devices: dependencies.profileDevices(package)
+			devices: dependencies.profileDevices(package),
+			freeSpace: dependencies.freeSpace
 		)
 		let (stream, continuation) = AsyncStream.makeStream(of: Job.Event.self)
 		let flag = job.cancelled
@@ -553,17 +602,20 @@ public final class PairingInstaller: Installer {
 		let pairing: Data
 		let package: InstallPackage
 		let devices: ProfileDevices?
+		let freeSpace: @Sendable () -> Int64?
 		let cancelled = CancelFlag()
 
-		init(device: any RouteADevice, pairing: Data, package: InstallPackage, devices: ProfileDevices?) {
+		init(device: any RouteADevice, pairing: Data, package: InstallPackage, devices: ProfileDevices?, freeSpace: @escaping @Sendable () -> Int64? = { nil }) {
 			self.device = device
 			self.pairing = pairing
 			self.package = package
 			self.devices = devices
+			self.freeSpace = freeSpace
 		}
 
-		/// Connects, checks the device, uploads (once more if the upload
-		/// breaks off), installs and reads back the installed version.
+		/// Connects, checks the device and its free space, uploads (once
+		/// more if the upload breaks off), installs and reads back the
+		/// installed version.
 		func run(_ report: (Event) -> Void) throws -> String? {
 			let started = Date.now
 			let size = (try? package.url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
@@ -572,10 +624,20 @@ public final class PairingInstaller: Installer {
 				report(.log("route A: connecting to \(RouteANetwork.deviceAddress):\(RouteANetwork.port)" + (attempt > 1 ? ", attempt \(attempt)" : "")))
 				let connection = try device.connect(pairingFile: pairing)
 				defer { connection.close() }
-				if attempt == 1 { try checkDevice(connection, report) }
+				if attempt == 1 {
+					try checkDevice(connection, report)
+					removeEarlierUploads(connection, report)
+					let reported = reportFreeSpace(connection, report)
+					try checkSpace(size: size, free: freeSpace() ?? reported, report)
+				}
 				try checkCancelled()
 
-				let remotePath = "/PublicStaging/atelier-\(UUID().uuidString).ipa"
+				let remotePath = PairingInstaller.stagingPath()
+				// Once the upload is there, it's removed whatever happens next,
+				// so it doesn't take up the iPhone's space (Nuvio 1.1.0-beta.4,
+				// 29 Nov 2026). Runs before the connection closes.
+				var staged = false
+				defer { if staged { removeUpload(remotePath, connection, report) } }
 				report(.phase(.downloading(fraction: 0)))
 				var lastTenth = -1
 				do {
@@ -589,6 +651,8 @@ public final class PairingInstaller: Installer {
 							report(.log("route A: uploaded \(tenth * 10) %"))
 						}
 					}, isCancelled: { cancelled.isSet })
+					staged = true
+					try checkUpload(remotePath, size: size, connection)
 				} catch let error as RouteAError where attempt < PairingInstaller.uploadAttempts && !cancelled.isSet {
 					report(.log("route A: the upload broke off (\(error.message)); trying again"))
 					attempt += 1
@@ -611,6 +675,8 @@ public final class PairingInstaller: Installer {
 					// installd's own words, which the failure only sums up, such
 					// as the App ID of the app iOS won't replace (#99).
 					report(.log("route A: installd didn't install it: \(error.message.isEmpty ? "no message" : error.message) (idevice code \(error.code))"))
+					// With the upload still there, as when installd unpacked it.
+					_ = reportFreeSpace(connection, report)
 					throw error
 				}
 				report(.log(String(format: "route A: installd reported success after %.1f s", Date.now.timeIntervalSince(started))))
@@ -649,5 +715,113 @@ public final class PairingInstaller: Installer {
 		private func checkCancelled() throws {
 			if cancelled.isSet { throw CancellationError() }
 		}
+
+		/// Throws, as an upload that broke off, when iOS has another size
+		/// than was sent. A connection that can't tell is taken at its word.
+		private func checkUpload(_ remotePath: String, size: Int64, _ connection: any RouteAConnection) throws {
+			guard size > 0, let staged = try? connection.stagedSize(of: remotePath), staged != size else { return }
+			throw RouteAError(step: .upload, code: 0, message: "iOS has \(staged) of the \(size) bytes sent")
+		}
+
+		/// Logs the device's free space, when the connection can read it,
+		/// and returns it.
+		private func reportFreeSpace(_ connection: any RouteAConnection, _ report: (Event) -> Void) -> Int64? {
+			guard let free = try? connection.freeSpace() else { return nil }
+			report(.log("route A: this \(ThisDevice.name) has \(PairingInstaller.format(free)) free"))
+			return free
+		}
+
+		/// Stops before the upload when `free` hasn't room for it, the copy
+		/// installd unpacks from it and a margin: once installd runs out,
+		/// it says only "Could not extract archive", after the whole upload
+		/// (Nuvio 1.1.0-beta.4, 29 Nov 2026). Goes ahead when the space
+		/// isn't known.
+		private func checkSpace(size: Int64, free: Int64?, _ report: (Event) -> Void) throws {
+			guard size > 0, let free else { return }
+			let unpacked = PairingInstaller.unpackedSize(of: package.url) ?? size
+			let space = InstallSpace(ipaSize: size, needed: size + unpacked + PairingInstaller.spaceMargin, free: free)
+			report(.log("route A: \(space)"))
+			if space.free < space.needed { throw InstallFailure.notEnoughSpace(space) }
+		}
+
+		/// Removes the uploads earlier installs left in iOS's staging folder:
+		/// every one from before uploads were removed, and any from an
+		/// install that stopped partway, as when Atelier was closed. Only
+		/// Atelier's own (`PairingInstaller.isUpload`).
+		private func removeEarlierUploads(_ connection: any RouteAConnection, _ report: (Event) -> Void) {
+			// Fails when the folder isn't there yet, with nothing to remove.
+			guard let files = try? connection.stagedFiles() else { return }
+			var removed: Int64 = 0
+			var count = 0
+			var failure: String?
+			for file in files where PairingInstaller.isUpload(file.path) {
+				do {
+					try connection.removeStaged(file.path)
+					removed += file.size
+					count += 1
+				} catch let error as RouteAError where PairingInstaller.isGone(error) {
+					// Gone since it was listed.
+				} catch let error as RouteAError {
+					failure = error.message
+				} catch {
+					failure = error.localizedDescription
+				}
+			}
+			if count > 0 {
+				report(.log("route A: removed \(count == 1 ? "an earlier upload" : "\(count) earlier uploads") from iOS's staging folder (\(PairingInstaller.format(removed)))"))
+			}
+			if let failure {
+				report(.log("route A: couldn't remove an earlier upload from iOS's staging folder: \(failure)"))
+			}
+		}
+
+		/// Removes this install's upload from iOS's staging folder, where
+		/// installd leaves it when it doesn't install the app.
+		private func removeUpload(_ remotePath: String, _ connection: any RouteAConnection, _ report: (Event) -> Void) {
+			do {
+				try connection.removeStaged(remotePath)
+				report(.log("route A: removed the upload from iOS's staging folder"))
+			} catch let error as RouteAError where PairingInstaller.isGone(error) {
+				// installd removes it once it has installed the app (Nuvio
+				// 1.1.0-beta.4, 29 Nov 2026).
+				report(.log("route A: iOS had already removed the upload"))
+			} catch let error as RouteAError {
+				report(.log("route A: couldn't remove the upload from iOS's staging folder: \(error.message)"))
+			} catch {
+				report(.log("route A: couldn't remove the upload from iOS's staging folder: \(error.localizedDescription)"))
+			}
+		}
+	}
+
+	/// Where an install's upload goes in iOS's staging folder: a name of its
+	/// own, so an upload never writes over another install's.
+	nonisolated static func stagingPath() -> String {
+		"/PublicStaging/atelier-\(UUID().uuidString).ipa"
+	}
+
+	/// Whether a file in iOS's staging folder is an upload of Atelier's:
+	/// `stagingPath`'s, and the install spike's (`atelier-spike-<UUID>.ipa`).
+	nonisolated static func isUpload(_ path: String) -> Bool {
+		let name = (path as NSString).lastPathComponent
+		return name.hasPrefix("atelier-") && name.hasSuffix(".ipa")
+	}
+
+	/// The app's size once unpacked, as its IPA's central directory has
+	/// it: about the IPA's own size for Atelier's stored IPAs, more for a
+	/// compressed one. Nil when it can't be read, as for ZIP64.
+	nonisolated static func unpackedSize(of ipa: URL) -> Int64? {
+		guard let data = try? Data(contentsOf: ipa, options: .alwaysMapped),
+		      let entries = try? ZipReader(data: data).sizes(where: { _ in true })
+		else { return nil }
+		return entries.reduce(0) { $0 + $1.size }
+	}
+
+	/// Whether AFC said the file isn't there: `Afc(ObjectNotFound)`.
+	nonisolated static func isGone(_ error: RouteAError) -> Bool {
+		error.message.contains("ObjectNotFound")
+	}
+
+	nonisolated static func format(_ bytes: Int64) -> String {
+		ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 	}
 }
