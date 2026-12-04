@@ -110,6 +110,15 @@ enum CertificateNotifications {
 		defaults.set(Array(plan.handled), forKey: handledKey)
 	}
 
+	/// Forgets every alert shown or scheduled for the certificate `id`, once
+	/// its renewed files took its place (4 Dec 2026): the renewed one's
+	/// warnings are new ones.
+	static func forgetAll(for id: UUID) {
+		let defaults = UserDefaults.standard
+		let prefix = CertificateAlert.identifierPrefix + id.uuidString + "."
+		defaults.set((defaults.stringArray(forKey: handledKey) ?? []).filter { !$0.hasPrefix(prefix) }, forKey: handledKey)
+	}
+
 	/// Forgets that a certificate's revocation or expiry was announced, once
 	/// a test of it ends (#20), so that a real one is announced too.
 	static func forgetShown(for id: UUID) {

@@ -51,6 +51,12 @@ final class HeldSecrets {
 		}
 	}
 
+	/// Forgets the certificate `id`, once its renewed files took its place
+	/// (4 Dec 2026), so the next signing reads them.
+	func forget(certificate id: UUID) {
+		certificates[id] = nil
+	}
+
 	func holds(certificate id: UUID) -> Bool {
 		certificates[id] != nil
 	}

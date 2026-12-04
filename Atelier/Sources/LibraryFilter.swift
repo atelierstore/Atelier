@@ -17,6 +17,15 @@ struct LibrarySigner: Identifiable, Equatable {
 	let symbol: String
 	/// How many of the Library's apps it signed.
 	let appCount: Int
+	/// The old files a certificate's renewed ones took the place of (4 Dec
+	/// 2026), which its apps not yet signed again are noted with.
+	var oldIDs: Set<UUID> = []
+
+	/// Whether it signed `install`, also with its old files.
+	func signs(_ install: InstallRecord) -> Bool {
+		guard let id = install.certificateID else { return false }
+		return id == self.id || oldIDs.contains(id)
+	}
 
 	/// The ones the Library's apps are signed with, as Certificates lists
 	/// them: Apple IDs, then imported certificates, then deleted ones, by
@@ -33,8 +42,11 @@ struct LibrarySigner: Identifiable, Equatable {
 			signers.append(LibrarySigner(id: account.id, name: account.displayName, detail: detail(of: account, apps: apps, installer: installer), symbol: "person.badge.key", appCount: apps.count))
 		}
 		for certificate in certificates.certificates {
-			guard let apps = bySigner.removeValue(forKey: certificate.id) else { continue }
-			signers.append(LibrarySigner(id: certificate.id, name: certificate.displayName, detail: "\(certificate.profile.kind.title) · \(count(apps.count))", symbol: certificate.profile.kind.symbol, appCount: apps.count))
+			// With the apps still on its old files (4 Dec 2026).
+			let oldIDs = certificates.replacedIDs(of: certificate.id)
+			let apps = ([certificate.id] + Array(oldIDs)).flatMap { bySigner.removeValue(forKey: $0) ?? [] }
+			guard !apps.isEmpty else { continue }
+			signers.append(LibrarySigner(id: certificate.id, name: certificate.displayName, detail: "\(certificate.profile.kind.title) · \(count(apps.count))", symbol: certificate.profile.kind.symbol, appCount: apps.count, oldIDs: oldIDs))
 		}
 		let deleted = bySigner.compactMap { id, apps in
 			certificates.retired[id].map { LibrarySigner(id: id, name: $0.name, detail: "Deleted from Atelier · \(count(apps.count))", symbol: "seal", appCount: apps.count) }

@@ -19,6 +19,9 @@ struct RootView: View {
 	@State private var tab = Page.browse
 	/// A certificate just imported, offered for installs (#20).
 	@State private var importOffer: ImportOffer?
+	/// A certificate just replaced with its renewed files, offering to
+	/// re-sign the apps on its old ones (4 Dec 2026).
+	@State private var replacedOffer: ReplacedOffer?
 	/// The first launch's welcome (#21), which opens its own sheets.
 	@State private var welcome = Welcome.shared
 	@Environment(SourcesModel.self) private var sources
@@ -74,6 +77,60 @@ struct RootView: View {
 				apps == 1 ? "1 app signed with it stops opening then unless it's re-signed." : "\(apps) apps signed with it stop opening then unless they're re-signed."
 			}
 			return "\(cause) \(effect)"
+		}
+	}
+
+	/// The apps still on a certificate's old files, once its renewed ones
+	/// took their place (4 Dec 2026).
+	struct ReplacedOffer {
+		/// The old files, as `CertificatesModel.retired` keeps them.
+		let oldID: UUID
+		let old: RetiredCertificate
+		/// The other apps' names.
+		let apps: [String]
+		/// Atelier's name, when it's one of them: it goes last.
+		let own: String?
+		/// Some are for another App ID, so they're deleted and installed again.
+		let reinstalling: Bool
+
+		var count: Int { apps.count + (own == nil ? 0 : 1) }
+
+		/// "Re-sign 9 Apps Now?"
+		var title: String {
+			count == 1 ? "Re-sign \(own ?? apps[0]) Now?" : "Re-sign \(count) Apps Now?"
+		}
+
+		/// "Atelier and 8 other apps are still signed with the old
+		/// certificate, which expires on 10 Dec 2026. They stop opening then.
+		/// Re-signing keeps their data, and Atelier goes last."
+		var message: String {
+			let one = count == 1
+			let who: String
+			if one {
+				who = "\(own ?? apps[0]) is"
+			} else if let own {
+				who = apps.count == 1 ? "\(own) and 1 other app are" : "\(own) and \(apps.count) other apps are"
+			} else {
+				who = "\(count) apps are"
+			}
+			let day = old.expiresAt.formatted(.dateTime.day().month().year())
+			let state: String
+			if old.revoked {
+				state = "which was revoked. \(one ? "It doesn’t open until it’s" : "They don’t open until they’re") re-signed."
+			} else if old.expiresAt <= .now {
+				state = "which expired on \(day). \(one ? "It doesn’t open until it’s" : "They don’t open until they’re") re-signed."
+			} else {
+				state = "which expires on \(day). \(one ? "It stops" : "They stop") opening then."
+			}
+			let data: String
+			if one {
+				data = reinstalling ? "Re-signing deletes it and installs it again." : "Re-signing keeps its data."
+			} else if let own {
+				data = reinstalling ? "Re-signing deletes some of them and installs them again, and \(own) goes last." : "Re-signing keeps their data, and \(own) goes last."
+			} else {
+				data = reinstalling ? "Re-signing deletes some of them and installs them again." : "Re-signing keeps their data."
+			}
+			return "\(who) still signed with the old certificate, \(state) \(data)"
 		}
 	}
 
@@ -298,13 +355,20 @@ struct RootView: View {
 		} message: { offer in
 			Text(offer.message)
 		}
+		.modifier(ReplacedOfferAlert(offer: $replacedOffer) { offer in
+			tab = .library
+			installer.resignRequestedSigner = offer.oldID
+			installer.resignRequested = true
+		})
 	}
 
 	/// Once a certificate is imported, offers it for installs when the one
 	/// in use was revoked, has expired or runs out within 14 days, and to
 	/// re-sign the apps signed with that one (#20). Until now, an imported
-	/// certificate was only used when none was.
+	/// certificate was only used when none was. Once one is replaced,
+	/// offers to re-sign the apps on its old files instead (4 Dec 2026).
 	private func offerImported() {
+		offerReplaced()
 		guard let id = certificates.justImported else { return }
 		certificates.justImported = nil
 		guard let imported = certificates.certificates.first(where: { $0.id == id }),
@@ -314,6 +378,29 @@ struct RootView: View {
 		else { return }
 		let apps = installs.filter { $0.certificateID == current.id && InstallModel.presence(of: $0) != .deleted }.count
 		importOffer = ImportOffer(certificate: imported, replacing: current, attention: attention, apps: apps)
+	}
+
+	/// "Re-sign 9 Apps Now?", once a certificate's renewed files took its
+	/// place, for the apps on its old ones that its renewed one can re-sign.
+	private func offerReplaced() {
+		guard let replaced = certificates.justReplaced else { return }
+		certificates.justReplaced = nil
+		guard let renewed = certificates.certificates.first(where: { $0.id == replaced.certificateID }),
+		      CertificatesModel.canResign(with: renewed),
+		      let old = certificates.retired[replaced.retiredID]
+		else { return }
+		let apps = installs
+			.filter { $0.certificateID == replaced.retiredID }
+			.map { LibraryItem($0, catalog: catalog.catalog, certificates: certificates, installer: installer) }
+			.filter { $0.needsResign && (!$0.isOwn || SelfUpdate.shared.canResign(with: renewed)) }
+		guard !apps.isEmpty else { return }
+		replacedOffer = ReplacedOffer(
+			oldID: replaced.retiredID,
+			old: old,
+			apps: apps.filter { !$0.isOwn }.map(\.install.name),
+			own: apps.contains(where: \.isOwn) ? SelfUpdate.shared.name : nil,
+			reinstalling: apps.contains { installer.needsReinstall($0.install, signingWith: renewed.id, certificates: certificates) }
+		)
 	}
 
 	/// Use It, and with `resigning`, Re-sign All in the Library.
@@ -358,6 +445,29 @@ private struct WelcomeCover: ViewModifier {
 		), onDismiss: onDismiss) {
 			WelcomeFlow()
 				.environment(certificates)
+		}
+	}
+}
+
+/// "Re-sign 9 Apps Now?" once a certificate was replaced with its renewed
+/// files (4 Dec 2026): Re-sign All goes to the Library and starts there;
+/// Later leaves the apps in its Re-sign section. A modifier of its own, so
+/// `RootView`'s body still type-checks in time.
+private struct ReplacedOfferAlert: ViewModifier {
+	@Binding var offer: RootView.ReplacedOffer?
+	let resignAll: (RootView.ReplacedOffer) -> Void
+
+	func body(content: Content) -> some View {
+		content.alert(
+			offer?.title ?? "",
+			isPresented: Binding(get: { offer != nil }, set: { if !$0 { offer = nil } }),
+			presenting: offer
+		) { offer in
+			Button("Re-sign All") { resignAll(offer) }
+				.keyboardShortcut(.defaultAction)
+			Button("Later", role: .cancel) {}
+		} message: { offer in
+			Text(offer.message)
 		}
 	}
 }

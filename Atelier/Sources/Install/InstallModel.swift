@@ -409,6 +409,9 @@ final class InstallModel {
 	/// Set to start Re-sign All from outside the Library, such as right
 	/// after importing a certificate (#20); the Library clears it.
 	var resignRequested = false
+	/// With `resignRequested`, the certificate whose apps alone it's for:
+	/// the old files of one just replaced (4 Dec 2026). Nil for every app.
+	var resignRequestedSigner: UUID?
 	/// Why each install that failed did, by job, for Re-sign All's report
 	/// (#20). An install queued again drops its entry.
 	private(set) var failures: [String: String] = [:]
@@ -717,6 +720,9 @@ final class InstallModel {
 			attention = CertificateAttention(certificate)
 		} else if let account = certificates.appleID(id) {
 			attention = CertificateAttention(account)
+		} else if let renewed = certificates.replacement(ofRetired: id) {
+			// Old files: their renewed ones, for the same App ID (4 Dec 2026).
+			return CertificatesModel.canSign(with: renewed) ? renewed.id : nil
 		} else {
 			return nil
 		}

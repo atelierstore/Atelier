@@ -213,7 +213,7 @@ struct LibraryView: View {
 		let searching = !search.isEmpty
 		let narrowed = searching || signer != nil
 		let found = { (list: [LibraryItem]) in
-			narrowed ? list.filter { (signer == nil || $0.install.certificateID == signer) && (!searching || matches($0, search)) } : list
+			narrowed ? list.filter { (shown?.signs($0.install) ?? true) && (!searching || matches($0, search)) } : list
 		}
 		let foundGrouped = found(grouped), foundResignGrouped = found(resignGrouped), foundToResign = found(toResign), foundToRenew = found(toRenew)
 		let foundUpdates = found(updates), foundSkipped = found(skipped), foundInstalled = found(installed), foundDisabled = found(disabled)
@@ -554,7 +554,8 @@ extension LibraryView {
 	@ViewBuilder
 	private func resignSection(_ items: [LibraryItem], grouped: [LibraryItem], in group: ResignGroup?, searching: Bool, actions: LibraryActions) -> some View {
 		let target = certificates.resignTarget
-		let notes = Dictionary(items.map { ($0.install.bundleID, actions.resignNote(for: $0, target: target, failure: failure(of: $0))) }, uniquingKeysWith: { first, _ in first })
+		// Apps on a certificate's old files go with its renewed one (4 Dec 2026).
+		let notes = Dictionary(items.map { ($0.install.bundleID, actions.resignNote(for: $0, target: $0.resignTarget(target), failure: failure(of: $0))) }, uniquingKeysWith: { first, _ in first })
 		if let group, !grouped.isEmpty {
 			Section {
 				ForEach(grouped) { item in
@@ -583,14 +584,14 @@ extension LibraryView {
 					row(item, showsUpdate: false, resign: notes[item.install.bundleID], actions: actions)
 				}
 				// Not for apps whose Apple ID gets a new certificate.
-				if target == nil, items.contains(where: { !$0.resignsWithNewCertificate }) {
+				if items.contains(where: { !$0.resignsWithNewCertificate && $0.resignTarget(target) == nil }) {
 					Button("Import Certificate", systemImage: "person.badge.key") { certificates.beginImport() }
 				}
 			} header: {
 				HStack {
 					Text("Re-sign · \(items.count)")
 					Spacer()
-					if resignAll.count > 1, let target, !searching {
+					if resignAll.count > 1, let target = target ?? resignAll.lazy.compactMap({ $0.resignTarget(nil) }).first, !searching {
 						SectionHeaderButton("Re-sign All") { requestResignAll(resignAll, with: target) }
 					}
 				}
@@ -652,7 +653,7 @@ extension LibraryView {
 		if item.resignsWithNewCertificate, let account = item.appleID {
 			return certificates.beginNewCertificate(for: account)
 		}
-		guard let target = certificates.resignTarget else { return }
+		guard let target = item.resignTarget(certificates.resignTarget) else { return }
 		if actions.needsReinstall(item, resigningWith: target) {
 			confirmingResign = ResignConfirmation(losing: [item], keeping: [], target: target, dataFailure: dataFailure(of: item))
 		} else {
@@ -671,23 +672,29 @@ extension LibraryView {
 	}
 
 	/// Re-sign All for every app in Re-sign that can be, when asked for
-	/// outside the Library, such as right after a certificate was imported.
+	/// outside the Library, such as right after a certificate was imported;
+	/// only those on its old files right after one was replaced (4 Dec 2026).
 	private func resignAllRequested() {
 		installer.resignRequested = false
-		guard let target = certificates.resignTarget else { return }
+		let only = installer.resignRequestedSigner
+		installer.resignRequestedSigner = nil
 		let actions = actions
-		let items = installs.map { LibraryItem($0, catalog: catalog.catalog, certificates: certificates, installer: installer) }
+		let items = installs
+			.filter { only == nil || $0.certificateID == only }
+			.map { LibraryItem($0, catalog: catalog.catalog, certificates: certificates, installer: installer) }
 		let resignable = items.filter { item in
-			item.needsResign && !item.resignsWithNewCertificate && !(resignGroup?.contains(item.install.bundleID) ?? false) && !installer.isResigning(item.install.bundleID)
+			guard let target = item.resignTarget(certificates.resignTarget) else { return false }
+			return item.needsResign && !item.resignsWithNewCertificate && !(resignGroup?.contains(item.install.bundleID) ?? false) && !installer.isResigning(item.install.bundleID)
 				&& actions.resignNote(for: item, target: target, failure: nil).canResign
 		}
-		guard !resignable.isEmpty else { return }
+		guard let target = certificates.resignTarget ?? resignable.lazy.compactMap({ $0.resignTarget(nil) }).first, !resignable.isEmpty else { return }
 		requestResignAll(resignable, with: target)
 	}
 
-	/// Re-sign All, asking first when any app would lose its data.
+	/// Re-sign All, asking first when any app would lose its data. Each app
+	/// goes with `target`, or its renewed certificate (4 Dec 2026).
 	private func requestResignAll(_ items: [LibraryItem], with target: StoredCertificate) {
-		let losing = items.filter { actions.needsReinstall($0, resigningWith: target) }
+		let losing = items.filter { actions.needsReinstall($0, resigningWith: $0.resignTarget(target) ?? target) }
 		guard !losing.isEmpty else { return startResign(items, with: target, deletingFirst: []) }
 		let losingIDs = Set(losing.map(\.install.bundleID))
 		confirmingResign = ResignConfirmation(losing: losing, keeping: items.filter { !losingIDs.contains($0.install.bundleID) }, target: target)
@@ -698,7 +705,7 @@ extension LibraryView {
 	/// (#96). Several go as a group, as Update All's do.
 	private func startResign(_ items: [LibraryItem], with target: StoredCertificate, deletingFirst: Set<String>, keepingData: Bool = true) {
 		if items.count == 1, let item = items.first {
-			resignJobs[item.install.bundleID] = actions.resign(item, with: target, deletingFirst: deletingFirst.contains(item.install.bundleID), keepingData: keepingData)
+			resignJobs[item.install.bundleID] = actions.resign(item, with: item.resignTarget(target) ?? target, deletingFirst: deletingFirst.contains(item.install.bundleID), keepingData: keepingData)
 		} else {
 			let group = actions.resignAll(items, with: target, deletingFirst: deletingFirst)
 			resignJobs.merge(group.jobIDs) { _, new in new }

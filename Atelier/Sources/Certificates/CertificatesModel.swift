@@ -47,6 +47,45 @@ final class CertificatesModel {
 		/// Optional; empty keeps the certificate's own name.
 		var name = ""
 		var error: String?
+		/// The certificate whose renewed files these are, when the sheet
+		/// replaces one (4 Dec 2026); nil for an import.
+		var replacing: UUID?
+		/// What the sheet asks before it goes on, while it asks.
+		var question: ImportQuestion?
+		/// What was answered so far, for the import to go on from there.
+		var answers: Set<ImportAnswer> = []
+	}
+
+	/// What the import sheet asks before it goes on (4 Dec 2026).
+	enum ImportQuestion: Equatable {
+		/// Import Certificate's files look like the renewed files of the
+		/// certificate `id`: the same team, App ID and kind of profile.
+		case renewal(id: UUID, name: String, expires: Date, renewedExpires: Date)
+		/// Replace's files are for another team or App ID than the
+		/// certificate's, so its apps can't be installed over.
+		case otherAppID(renewed: String, old: String)
+		/// Replace's files are the certificate `name`'s, another one
+		/// imported: replacing merges it in.
+		case merge(name: String, into: String)
+	}
+
+	enum ImportAnswer: Hashable {
+		/// Replace, for a renewal.
+		case replace
+		/// Add as Another Certificate: an import, as before.
+		case addAsAnother
+		/// Replace Anyway, for another App ID.
+		case replaceAnyway
+		/// Replace, merging in the certificate that has the files.
+		case merge
+	}
+
+	/// A certificate whose renewed files just took its place, until the
+	/// import sheet has closed and RootView has offered to re-sign its apps.
+	struct Replaced: Equatable {
+		var certificateID: UUID
+		/// The old files, as `retired` keeps them.
+		var retiredID: UUID
 	}
 
 	private(set) var certificates: [StoredCertificate] = []
@@ -69,6 +108,8 @@ final class CertificatesModel {
 	/// The certificate just imported, until the import sheet has closed and
 	/// RootView has offered it for re-signing (#20).
 	var justImported: UUID?
+	/// The certificate just replaced (4 Dec 2026), likewise.
+	var justReplaced: Replaced?
 	/// Certificates tested as revoked or expired from the hidden test
 	/// actions (#20), until End Test.
 	private(set) var tests: [UUID: CertificateTest] = CertificatesModel.loadTests()
@@ -148,6 +189,18 @@ final class CertificatesModel {
 		if draft == nil { draft = Draft() }
 	}
 
+	/// Opens the import sheet to replace the certificate `id` with its
+	/// renewed files (4 Dec 2026).
+	func beginReplace(_ id: UUID) {
+		guard draft == nil, certificates.contains(where: { $0.id == id }) else { return }
+		draft = Draft(replacing: id)
+	}
+
+	/// The certificate the import sheet replaces, while it does.
+	var replacing: StoredCertificate? {
+		draft?.replacing.flatMap { id in certificates.first { $0.id == id } }
+	}
+
 	/// Adds picked or shared files to the import, opening the sheet if needed.
 	func add(_ urls: [URL]) {
 		var draft = self.draft ?? Draft()
@@ -178,27 +231,64 @@ final class CertificatesModel {
 		return url.resolvingSymlinksInPath().path.hasPrefix(temporary + "/")
 	}
 
-	/// Checks the draft and saves it. Returns whether it was imported; if not,
-	/// the draft's error says why.
+	/// Checks the draft and saves it, or with `replacing`, puts it in that
+	/// certificate's place (4 Dec 2026). Returns whether it was saved; if
+	/// not, the draft's error says why, or its question waits for an
+	/// answer. `context` is the Library's, whose apps signed with a replaced
+	/// certificate's old files are pointed at those.
 	@discardableResult
-	func finishImport() -> Bool {
+	func finishImport(in context: ModelContext) -> Bool {
 		guard var draft else { return false }
 		guard let store else {
 			draft.error = storeError
 			self.draft = draft
 			return false
 		}
+		draft.error = nil
+		draft.question = nil
 		do {
 			let validated = try CertificateImporter.validate(draft.files, password: draft.password)
-			let stored = try save(validated, files: draft.files, password: draft.password, name: draft.name, in: store)
-			justImported = stored.id
+			let current = store.certificates
+			if let targetID = draft.replacing {
+				guard let target = current.first(where: { $0.id == targetID }) else {
+					throw CertificateImportError.storageFailed("It was deleted meanwhile.")
+				}
+				if CertificateRenewal.holder(of: validated, among: [target]) != nil {
+					throw CertificateImportError.alreadyImported(target.displayName, expiresAt: target.expiresAt)
+				}
+				if !CertificateRenewal.signsSameApps(validated, as: target), !draft.answers.contains(.replaceAnyway) {
+					// With their teams when only those differ.
+					var renewed = Self.appID(of: validated.profile), old = Self.appID(of: target.profile)
+					if renewed == old { (renewed, old) = (validated.profile.applicationIdentifier, target.profile.applicationIdentifier) }
+					return ask(.otherAppID(renewed: renewed, old: old), in: draft)
+				}
+				let merging = CertificateRenewal.holder(of: validated, among: current.filter { $0.id != targetID })
+				if let merging, !draft.answers.contains(.merge) {
+					return ask(.merge(name: merging.displayName, into: target.displayName), in: draft)
+				}
+				try replace(targetID, with: validated, files: draft.files, password: draft.password, merging: merging?.id, in: store, context: context)
+			} else {
+				if let holder = CertificateRenewal.holder(of: validated, among: current) {
+					throw CertificateImportError.alreadyImported(holder.displayName, expiresAt: holder.expiresAt)
+				}
+				let renewal = draft.answers.contains(.addAsAnother) ? nil : CertificateRenewal.renewed(by: validated, among: current, inUse: defaultID).first
+				if let renewal {
+					guard draft.answers.contains(.replace) else {
+						return ask(.renewal(id: renewal.id, name: renewal.displayName, expires: renewal.expiresAt, renewedExpires: CertificateRenewal.expiry(of: validated)), in: draft)
+					}
+					try replace(renewal.id, with: validated, files: draft.files, password: draft.password, merging: nil, in: store, context: context)
+				} else {
+					let stored = try save(validated, files: draft.files, password: draft.password, name: draft.name, in: store)
+					justImported = stored.id
+					Task {
+						await CertificateNotifications.requestAuthorization()
+						await check(stored.id)
+						await CertificateNotifications.sync(certificates)
+					}
+				}
+			}
 			self.draft = nil
 			refresh()
-			Task {
-				await CertificateNotifications.requestAuthorization()
-				await check(stored.id)
-				await CertificateNotifications.sync(certificates)
-			}
 			return true
 		} catch let error as CertificateImportError {
 			draft.error = error.description
@@ -207,6 +297,86 @@ final class CertificatesModel {
 		}
 		self.draft = draft
 		return false
+	}
+
+	/// Puts `question` to the user, the draft kept as it is.
+	private func ask(_ question: ImportQuestion, in draft: Draft) -> Bool {
+		var draft = draft
+		draft.question = question
+		self.draft = draft
+		return false
+	}
+
+	/// Answers the import sheet's question and goes on. Add as Another
+	/// Certificate turns a Replace into an import.
+	func answer(_ answer: ImportAnswer, in context: ModelContext) {
+		guard var draft else { return }
+		draft.question = nil
+		draft.answers.insert(answer)
+		if answer == .addAsAnother { draft.replacing = nil }
+		self.draft = draft
+		finishImport(in: context)
+	}
+
+	/// Goes back to the sheet without answering `question`, as Cancel does,
+	/// unless another question took its place.
+	func dismiss(_ question: ImportQuestion) {
+		if draft?.question == question { draft?.question = nil }
+	}
+
+	/// A profile's App ID without its team, as Certificates shows it.
+	private static func appID(of profile: ProvisioningProfile) -> String {
+		OwnAppSigning.bundleIDPart(of: profile.applicationIdentifier, teamID: profile.teamID)
+	}
+
+	/// Puts the renewed files of the certificate `id` in its place (4 Dec
+	/// 2026): its name, its place in use and whatever names it carry on. The
+	/// old files are kept as a retired certificate, which the apps signed
+	/// with them point at until they're signed again, Atelier's own
+	/// included, so they still say when they stop opening. With `merging`,
+	/// another imported certificate that already had the files: its apps,
+	/// signed with them, move to `id`, and it leaves the list.
+	private func replace(_ id: UUID, with validated: ValidatedCertificate, files: CertificateFiles, password: String, merging other: UUID?, in store: CertificateStore, context: ModelContext) throws {
+		guard let old = store.certificates.first(where: { $0.id == id }) else {
+			throw CertificateImportError.storageFailed("It was deleted meanwhile.")
+		}
+		let otherWasInUse = other != nil && store.defaultID == other
+		try store.replace(id, with: validated, files: files, password: password)
+		let retiredID = UUID()
+		retired[retiredID] = RetiredCertificate(old, replacedBy: id)
+		InstalledApps.replaceCertificates(in: context) { $0.certificateID == id ? retiredID : nil }
+		if let other {
+			InstalledApps.replaceCertificates(in: context) { $0.certificateID == other ? id : nil }
+			for (key, value) in retired where value.replacedBy == other { retired[key]?.replacedBy = id }
+			try? store.delete(other)
+			if otherWasInUse { try? store.setDefault(id) }
+			if tests.removeValue(forKey: other) != nil { saveTests() }
+			HeldSecrets.shared.forget(certificate: other)
+		}
+		saveRetired()
+		// A test on the old files ends with them (#20).
+		if tests.removeValue(forKey: id) != nil { saveTests() }
+		CertificateNotifications.forgetAll(for: id)
+		HeldSecrets.shared.forget(certificate: id)
+		justReplaced = Replaced(certificateID: id, retiredID: retiredID)
+		refresh()
+		Task {
+			await check(id)
+			await CertificateNotifications.sync(certificates)
+		}
+	}
+
+	/// The retired certificates whose files the certificate `id` replaced
+	/// (4 Dec 2026): what its apps not yet signed again point at.
+	func replacedIDs(of id: UUID) -> Set<UUID> {
+		Set(retired.filter { $0.value.replacedBy == id }.keys)
+	}
+
+	/// The certificate whose renewed files replaced the retired one `id`,
+	/// while Atelier has it.
+	func replacement(ofRetired id: UUID?) -> StoredCertificate? {
+		guard let id, let renewed = retired[id]?.replacedBy else { return nil }
+		return certificates.first { $0.id == renewed }
 	}
 
 	/// Saves a checked pair. One deleted earlier comes back under its ID, so
@@ -254,7 +424,7 @@ final class CertificatesModel {
 				await check(stored.id)
 				await CertificateNotifications.sync(certificates)
 			}
-		} catch CertificateImportError.alreadyImported(_) {
+		} catch CertificateImportError.alreadyImported {
 			// Imported already, by hand.
 		} catch CertificateImportError.storageFailed(_) {
 			// Saving it failed: tried again on the next launch.

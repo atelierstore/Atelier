@@ -25,8 +25,13 @@ struct LibraryItem: Identifiable {
 	/// The Apple ID it was signed with (#49), while Atelier has it.
 	let appleID: StoredAppleID?
 	/// Its certificate as it was when deleted from Atelier, so the app
-	/// still says it was revoked or when it runs out (#20).
+	/// still says it was revoked or when it runs out (#20); or the old files
+	/// of one whose renewed files took their place (4 Dec 2026).
 	let retired: RetiredCertificate?
+	/// The certificate whose renewed files took the place of the old ones
+	/// it's signed with, while Atelier has it (4 Dec 2026): what it's
+	/// re-signed with, under the name that certificate has now.
+	let renewed: StoredCertificate?
 	/// The data Disable kept, while the app is off this iPhone (#49): the
 	/// Library lists it under Disabled, with Enable.
 	let disabled: KeptAppData?
@@ -104,6 +109,7 @@ struct LibraryItem: Identifiable {
 		certificate = install.certificateID.flatMap { id in certificates.certificates.first { $0.id == id } }
 		appleID = certificate == nil ? certificates.appleID(install.certificateID) : nil
 		retired = certificate == nil ? install.certificateID.flatMap { certificates.retired[$0] } : nil
+		renewed = retired == nil ? nil : certificates.replacement(ofRetired: install.certificateID)
 		disabled = presence == .installed ? nil : installer.disabledApps[install.bundleID]
 		canSignAgain = installer.canSignAgain(install, in: catalog)
 		// A beta by where it was installed from, whichever listing is shown.
@@ -212,11 +218,25 @@ struct LibraryItem: Identifiable {
 	/// Its certificate was revoked or has expired, so it no longer opens.
 	var certificateIsDead: Bool { attention == .revoked || attention == .expired }
 
-	/// The certificate it was signed with, by name, also once deleted; the
-	/// Apple ID (#49), or "Apple ID" for Atelier while the one that
-	/// installed it isn't signed in (#152).
+	/// The certificate it was signed with, by name, also once deleted, and
+	/// for old files, as their renewed ones are named now; the Apple ID
+	/// (#49), or "Apple ID" for Atelier while the one that installed it
+	/// isn't signed in (#152).
 	var certificateName: String? {
-		certificate?.displayName ?? appleID?.displayName ?? retired?.name ?? (needsAppleID == nil ? nil : "Apple ID")
+		certificate?.displayName ?? appleID?.displayName ?? renewed?.displayName ?? retired?.name ?? (needsAppleID == nil ? nil : "Apple ID")
+	}
+
+	/// Signed with the old files of a certificate whose renewed ones took
+	/// their place (4 Dec 2026), until it's signed again.
+	var isSignedWithOldFiles: Bool { retired?.replacedBy != nil }
+
+	/// The certificate Re-sign signs it with: its renewed one, while that
+	/// can re-sign, so it keeps its App ID; else `target`, the one
+	/// re-signing uses (#20).
+	@MainActor
+	func resignTarget(_ target: StoredCertificate?) -> StoredCertificate? {
+		if let renewed, CertificatesModel.canResign(with: renewed) { return renewed }
+		return target
 	}
 
 	/// The profile Apple gave it for the Apple ID it was installed with
@@ -246,8 +266,9 @@ struct LibraryItem: Identifiable {
 
 	/// Its certificate was revoked, has expired or runs out within 14 days,
 	/// so it's in the Library's Re-sign section while it's on this iPhone
-	/// (#20).
-	var needsResign: Bool { presence != .deleted && disabled == nil && attention != nil }
+	/// (#20); so is one signed with old files, however long they have left
+	/// (4 Dec 2026).
+	var needsResign: Bool { presence != .deleted && disabled == nil && (attention != nil || isSignedWithOldFiles) }
 
 	/// Installed with an Apple ID whose certificate Apple revoked or that
 	/// ended: Re-sign gets that Apple ID a new certificate, then signs it
@@ -286,6 +307,9 @@ struct LibraryItem: Identifiable {
 	/// Its status line, most urgent first.
 	enum Status {
 		case deleted
+		/// Signed with the old files of a certificate whose renewed ones
+		/// took their place (4 Dec 2026).
+		case oldCertificate(RetiredCertificate)
 		case attention(CertificateAttention)
 		/// The profile it got for an Apple ID ended, so it doesn't open
 		/// (#49).
@@ -300,6 +324,7 @@ struct LibraryItem: Identifiable {
 
 	var status: Status {
 		if presence == .deleted { return .deleted }
+		if let retired, isSignedWithOldFiles { return .oldCertificate(retired) }
 		if let attention { return .attention(attention) }
 		if let profile = appProfile, profile.expires <= .now { return .profileEnded }
 		if let update { return .update(update) }
@@ -551,18 +576,21 @@ struct LibraryActions {
 	/// it over the old one, deleting that first through Direct installs when
 	/// `deletingFirst`, its data copied aside and put back unless
 	/// `keepingData` is false (#96). `target` is put in use, so what's
-	/// installed next is signed with it too. Returns the install's ID, nil
-	/// when there's nothing to sign.
+	/// installed next is signed with it too, unless it's the renewed
+	/// certificate of the old files the app is signed with (4 Dec 2026).
+	/// Returns the install's ID, nil when there's nothing to sign.
 	@discardableResult
 	func resign(_ item: LibraryItem, with target: StoredCertificate, deletingFirst: Bool = false, keepingData: Bool = true) -> String? {
-		certificates.useForResigning(target)
+		if target.id != item.renewed?.id || target.id == certificates.resignTarget?.id { certificates.useForResigning(target) }
 		return installer.resign(item.install, with: target.id, deletingFirst: deletingFirst, keepingData: keepingData, in: catalog, downloads: downloads, certificates: certificates, into: context)
 	}
 
 	/// Re-sign All, as Update All: the downloads start at once, and the
 	/// installs queue to run one at a time. Those in `deletingFirst`, by
-	/// bundle ID, are deleted right before theirs. Returns the group, which
-	/// keeps the apps together in the Re-sign section until each is done.
+	/// bundle ID, are deleted right before theirs. Each app is signed with
+	/// `target`, or with the renewed certificate of the old files it's
+	/// signed with (4 Dec 2026). Returns the group, which keeps the apps
+	/// together in the Re-sign section until each is done.
 	func resignAll(_ items: [LibraryItem], with target: StoredCertificate, deletingFirst: Set<String>) -> ResignGroup {
 		var group = ResignGroup()
 		for item in items {
@@ -575,7 +603,7 @@ struct LibraryActions {
 			case .runningApp?, .ipa?, nil:
 				break
 			}
-			guard let job = resign(item, with: target, deletingFirst: deletingFirst.contains(item.install.bundleID)) else { continue }
+			guard let job = resign(item, with: item.resignTarget(target) ?? target, deletingFirst: deletingFirst.contains(item.install.bundleID)) else { continue }
 			group.add(item.install.bundleID, job: job, version: version, download: download)
 		}
 		return group
@@ -701,7 +729,7 @@ struct LibraryRow: View {
 						.font(.caption.weight(.medium))
 						.foregroundStyle(.secondary)
 					} else if let resign {
-						ResignNoteLabel(note: resign, attention: item.attention)
+						ResignNoteLabel(note: resign, attention: item.attention, oldCertificate: item.isSignedWithOldFiles ? item.retired : nil)
 					} else if renews, let need = item.needsAppleID {
 						OwnSignInLabel(need: need, name: item.install.name)
 					} else if renews, let profile = item.appProfile {
@@ -917,11 +945,18 @@ struct ResignNote {
 struct ResignNoteLabel: View {
 	let note: ResignNote
 	let attention: CertificateAttention?
+	/// The old files it's signed with, when renewed ones took their place
+	/// (4 Dec 2026).
+	var oldCertificate: RetiredCertificate?
 
 	var body: some View {
 		switch note.kind {
 		case .certificate:
-			if let attention { CertificateAttentionLabel(attention: attention) }
+			if let oldCertificate {
+				OldCertificateLabel(retired: oldCertificate)
+			} else if let attention {
+				CertificateAttentionLabel(attention: attention)
+			}
 		case .reinstallRequired:
 			// On one line, smaller in a narrow row, rather than on two (13
 			// Nov 2026).
@@ -940,6 +975,29 @@ struct ResignNoteLabel: View {
 				.font(.caption.weight(.medium))
 				.foregroundStyle(.secondary)
 				.lineLimit(2)
+		}
+	}
+}
+
+/// What an app signed with a certificate's old files says (4 Dec 2026):
+/// "Old certificate, 6 days left", orange, as the Re-sign section shows it
+/// however long they have left; red once they were revoked or ran out.
+struct OldCertificateLabel: View {
+	let retired: RetiredCertificate
+
+	var body: some View {
+		let attention = CertificateAttention(retired)
+		Label(Self.text(retired), systemImage: attention?.symbol ?? "exclamationmark.triangle.fill")
+			.font(.caption.weight(.medium))
+			.foregroundStyle(attention?.color ?? Color.statusOrange)
+	}
+
+	static func text(_ retired: RetiredCertificate, now: Date = .now) -> String {
+		if retired.revoked { return "Old certificate, revoked" }
+		switch CertificateExpiry(certificate: retired.expiresAt, profile: retired.expiresAt).daysLeft(now: now) {
+		case 0: return "Old certificate, expired"
+		case 1: return "Old certificate, less than a day left"
+		case let days: return "Old certificate, \(days) days left"
 		}
 	}
 }
@@ -972,6 +1030,7 @@ struct ResignFooter: View {
 	/// "Signulous Development was revoked, so these apps won't open.", or
 	/// "Apple revoked side@example.com's certificate, so Nuvio won't open."
 	private var cause: String {
+		if let oldFilesCause { return oldFilesCause }
 		let apps = items.count == 1 ? items[0].install.name : "these apps"
 		let attentions = items.compactMap(\.attention)
 		let names = Set(items.compactMap(\.certificateName))
@@ -994,6 +1053,27 @@ struct ResignFooter: View {
 			: "The certificates these apps were signed with were revoked, have expired or expire within 14 days."
 	}
 
+	/// "These apps are signed with the old Signulous Development, which
+	/// expires in 6 days, so they stop opening then.": every one is signed
+	/// with the old files of one certificate whose renewed ones took their
+	/// place (4 Dec 2026).
+	private var oldFilesCause: String? {
+		guard !items.isEmpty, items.allSatisfy(\.isSignedWithOldFiles) else { return nil }
+		let names = Set(items.compactMap(\.certificateName))
+		let retired = items.compactMap(\.retired)
+		guard names.count == 1, let name = names.first, let soonest = retired.min(by: { $0.expiresAt < $1.expiresAt }) else { return nil }
+		let one = items.count == 1
+		let signed = one ? "\(items[0].install.name) is signed with the old \(name)" : "These apps are signed with the old \(name)"
+		let wontOpen = one ? "so it won't open." : "so they won't open."
+		if retired.contains(where: \.revoked) { return "\(signed), which was revoked, \(wontOpen)" }
+		let stops = one ? "so it stops opening then." : "so they stop opening then."
+		switch CertificateExpiry(certificate: soonest.expiresAt, profile: soonest.expiresAt).daysLeft(now: .now) {
+		case 0: return "\(signed), which has expired, \(wontOpen)"
+		case 1: return "\(signed), which expires within a day, \(stops)"
+		case let days: return "\(signed), which expires in \(days) days, \(stops)"
+		}
+	}
+
 	/// What Re-sign or Re-sign All does, or what to import first. Atelier
 	/// goes last, as it closes for iOS to install it (#24), which it asks
 	/// for (#123).
@@ -1010,6 +1090,14 @@ struct ResignFooter: View {
 		let items = certificateItems
 		let resignable = certificateResignable
 		guard !items.isEmpty else { return nil }
+		// Old files, signed again with their renewed ones, for the same
+		// App ID (4 Dec 2026).
+		let renewed = Set(resignable.compactMap { $0.renewed?.id })
+		if reinstalling == 0, renewed.count == 1, resignable.allSatisfy({ $0.renewed != nil && $0.resignTarget(target)?.id == $0.renewed?.id }) {
+			return resignable.count == 1
+				? "Re-sign signs \(resignable[0].install.name) with the renewed one and keeps its data."
+				: "Re-sign All signs them with the renewed one and keeps their data."
+		}
 		guard let target else {
 			return items.count == 1
 				? "Import a new certificate, and Atelier signs \(items[0].install.name) again with it and installs it over the old one."
@@ -1153,6 +1241,8 @@ struct LibraryStatusLabel: View {
 			Text("Deleted from this \(ThisDevice.name)")
 				.font(.caption.weight(.medium))
 				.foregroundStyle(.secondary)
+		case .oldCertificate(let retired):
+			OldCertificateLabel(retired: retired)
 		case .attention(let attention):
 			CertificateAttentionLabel(attention: attention)
 		case .profileEnded:
@@ -1814,6 +1904,14 @@ struct InstalledWithCard: View {
 				card(id) {
 					CertificateRow(certificate: certificate, isDefault: certificates.defaultID == certificate.id)
 				}
+			} else if let id = install.certificateID, let renewed = certificates.replacement(ofRetired: id), let old = certificates.retired[id] {
+				// Old files (4 Dec 2026): the certificate whose renewed files
+				// took their place, and how long the old ones have left.
+				card(renewed.id) {
+					CertificateRow(certificate: renewed, isDefault: certificates.defaultID == renewed.id)
+				}
+				OldCertificateLabel(retired: old)
+					.labelStyle(InlineLabelStyle())
 			} else if let account = certificates.appleID(install.certificateID) {
 				let profile = account.profile(for: install.bundleID)
 				card(account.id) {
