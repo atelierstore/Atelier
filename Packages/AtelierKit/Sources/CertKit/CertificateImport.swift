@@ -17,7 +17,9 @@ public enum CertificateImportError: Swift.Error, Equatable, CustomStringConverti
 	case missingP12
 	case missingProfile
 	case mismatch(certificate: String, profile: String)
-	case alreadyImported(String)
+	/// The files of a certificate Atelier has, named as Certificates lists
+	/// it, with when it runs out.
+	case alreadyImported(String, expiresAt: Date)
 	case storageFailed(String)
 
 	public var description: String {
@@ -52,8 +54,8 @@ public enum CertificateImportError: Swift.Error, Equatable, CustomStringConverti
 			"Add the provisioning profile (.mobileprovision)."
 		case .mismatch(let certificate, let profile):
 			"The profile “\(profile)” wasn't made for the certificate “\(certificate)”. Pick the profile that goes with this certificate."
-		case .alreadyImported(let name):
-			"“\(name)” is already imported with this profile."
+		case .alreadyImported(let name, let expiresAt):
+			"These are the files \(name) already has, which expire on \(expiresAt.formatted(.dateTime.day().month().year())). Download the renewed ones once your provider has made them."
 		case .storageFailed(let why):
 			"Atelier couldn't save the certificate: \(why)"
 		}
