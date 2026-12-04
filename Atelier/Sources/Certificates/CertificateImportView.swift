@@ -145,11 +145,20 @@ private struct ReplacingRow: View {
 					}
 				}
 				.font(.footnote)
-				.foregroundStyle(health == .valid ? Color.secondary : health.color)
+				// The Library's status shades, which small text reads on white.
+				.foregroundStyle(Self.color(health))
 			}
 		}
 		.padding(.vertical, 2)
 		.accessibilityElement(children: .combine)
+	}
+
+	private static func color(_ health: CertificateHealth) -> Color {
+		switch health {
+		case .valid: .secondary
+		case .expiring: .statusOrange
+		case .expired, .revoked: .statusRed
+		}
 	}
 }
 
