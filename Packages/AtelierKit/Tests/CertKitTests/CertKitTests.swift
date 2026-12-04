@@ -452,9 +452,59 @@ final class CertificateStoreTests: XCTestCase {
 		let store = try CertificateStore(directory: directory, secrets: InMemoryCertificateSecrets())
 		_ = try importPair(store)
 		XCTAssertThrowsError(try importPair(store)) { error in
-			XCTAssertEqual(error as? CertificateImportError, .alreadyImported("iPhone Distribution: OwnStore Test (TESTTEAM01)"))
+			XCTAssertEqual(error as? CertificateImportError, .alreadyImported("OwnStore Test (TESTTEAM01)", expiresAt: Fixture.utc(2027, 1, 1)), "named as Certificates lists it")
 		}
 		XCTAssertEqual(store.certificates.count, 1)
+	}
+
+	/// other.p12's certificate with mismatched.mobileprovision: the renewed
+	/// files of signing.p12 with development.mobileprovision, as a provider
+	/// renews them, for the same team and App ID (4 Dec 2026).
+	func renewedFiles() throws -> (CertificateFiles, ValidatedCertificate) {
+		let files = CertificateFiles(p12: try Fixture.file("other.p12"), profile: try Fixture.file("mismatched.mobileprovision"))
+		let validated = try CertificateImporter.validate(files, password: Fixture.password, openP12: Fixture.opener(certificateFrom: "mismatched.mobileprovision"))
+		return (files, validated)
+	}
+
+	func testReplacesAPairWithItsRenewedFiles() throws {
+		let secrets = InMemoryCertificateSecrets()
+		let store = try CertificateStore(directory: directory, secrets: secrets)
+		let adHoc = try importPair(store)
+		let old = try importPair(store, profile: "development.mobileprovision")
+		try store.setName("Signulous", for: old.id)
+		try store.setDefault(old.id)
+		try store.setRevocation(RevocationState(attemptedAt: Fixture.utc(2026, 12, 1)), for: old.id)
+
+		let (files, validated) = try renewedFiles()
+		let renewed = try store.replace(old.id, with: validated, files: files, password: "renewed")
+		XCTAssertEqual(renewed.id, old.id, "the same ID, so what names it carries on")
+		XCTAssertEqual(renewed.addedAt, old.addedAt)
+		XCTAssertEqual(renewed.displayName, "Signulous", "its name stays")
+		XCTAssertEqual(renewed.certificate, validated.certificate)
+		XCTAssertEqual(renewed.profile, validated.profile)
+		XCTAssertNil(renewed.revocation, "its revocation check starts over")
+		XCTAssertEqual(store.defaultID, old.id, "still in use")
+		XCTAssertEqual(store.certificates.map(\.id), [adHoc.id, old.id], "in its place in the list")
+		XCTAssertEqual(try store.password(for: old.id), "renewed")
+		XCTAssertEqual(try Data(contentsOf: store.p12URL(for: old.id)), try Fixture.data("other.p12"))
+		XCTAssertEqual(try Data(contentsOf: store.profileURL(for: old.id)), try Fixture.data("mismatched.mobileprovision"))
+
+		let reopened = try CertificateStore(directory: directory, secrets: secrets)
+		XCTAssertEqual(reopened.certificates, store.certificates, "survives a relaunch")
+
+		XCTAssertThrowsError(try store.replace(old.id, with: validated, files: files, password: "renewed")) { error in
+			XCTAssertEqual(error as? CertificateImportError, .alreadyImported("Signulous", expiresAt: Fixture.utc(2027, 1, 1)), "the files it has now")
+		}
+		XCTAssertThrowsError(try store.replace(UUID(), with: validated, files: files, password: "renewed"), "a pair that was deleted")
+	}
+
+	func testReplacingKeepsTheDeviceConfirmationOfItsProfile() throws {
+		let store = try CertificateStore(directory: directory, secrets: InMemoryCertificateSecrets())
+		let old = try importPair(store, profile: "development.mobileprovision")
+		try store.setDeviceConfirmed(for: old.id, at: Fixture.utc(2026, 10, 21))
+		let (files, validated) = try renewedFiles()
+		let renewed = try store.replace(old.id, with: validated, files: files, password: Fixture.password)
+		XCTAssertNil(renewed.deviceConfirmedAt, "another profile isn't confirmed by the old one")
 	}
 
 	func testDisplayNameAndExpiry() throws {

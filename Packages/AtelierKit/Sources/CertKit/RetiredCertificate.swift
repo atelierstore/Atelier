@@ -16,14 +16,28 @@ public struct RetiredCertificate: Codable, Equatable, Sendable {
 	/// When an install signed with its profile was first confirmed on this
 	/// device (#45), which still holds once it's imported again.
 	public var deviceConfirmedAt: Date?
+	/// The certificate whose renewed files took its place (4 Dec 2026),
+	/// rather than it being deleted: its apps are signed with the old files
+	/// until they're signed again, with that one. Nil for one deleted.
+	public var replacedBy: UUID?
 
-	public init(_ certificate: StoredCertificate) {
+	public init(_ certificate: StoredCertificate, replacedBy: UUID? = nil) {
 		name = certificate.displayName
 		expiresAt = certificate.expiresAt
 		revoked = certificate.isRevoked
 		certificateFingerprint = certificate.certificate.fingerprint
 		profileUUID = certificate.profile.uuid
 		deviceConfirmedAt = certificate.deviceConfirmedAt
+		self.replacedBy = replacedBy
+	}
+
+	/// Whether it's the certificate the profile `profile` is, or lists: what
+	/// tells that Atelier was installed with it. Never for one deleted
+	/// before #126, which didn't note it.
+	public func signs(with profile: ProvisioningProfile) -> Bool {
+		if let profileUUID, profileUUID == profile.uuid { return true }
+		guard let certificateFingerprint else { return false }
+		return profile.developerCertificates.contains { SHA1.hash($0).map { String(format: "%02X", $0) }.joined() == certificateFingerprint }
 	}
 
 	/// Whether `certificate` with `profile` is the pair this was. Never for

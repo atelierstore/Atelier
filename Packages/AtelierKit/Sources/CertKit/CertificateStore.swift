@@ -22,10 +22,12 @@ public struct StoredCertificate: Codable, Equatable, Identifiable, Sendable {
 	}
 
 	/// The certificate's name without Apple's "Apple Distribution: " style prefix.
-	public var originalName: String {
-		let name = certificate.commonName
-		guard let colon = name.firstIndex(of: ":") else { return name }
-		return name[name.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+	public var originalName: String { Self.originalName(of: certificate.commonName) }
+
+	/// `commonName` without Apple's "Apple Distribution: " style prefix.
+	public static func originalName(of commonName: String) -> String {
+		guard let colon = commonName.firstIndex(of: ":") else { return commonName }
+		return commonName[commonName.index(after: colon)...].trimmingCharacters(in: .whitespaces)
 	}
 
 	/// Whichever of the certificate and profile runs out first.
@@ -146,10 +148,8 @@ public final class CertificateStore {
 		guard let p12 = files.p12?.data, let profile = files.profile?.data else {
 			throw files.p12 == nil ? CertificateImportError.missingP12 : CertificateImportError.missingProfile
 		}
-		if index.certificates.contains(where: {
-			$0.certificate.der == validated.certificate.der && $0.profile.uuid == validated.profile.uuid
-		}) {
-			throw CertificateImportError.alreadyImported(validated.certificate.commonName)
+		if let holder = CertificateRenewal.holder(of: validated, among: index.certificates) {
+			throw CertificateImportError.alreadyImported(holder.displayName, expiresAt: holder.expiresAt)
 		}
 
 		let free = id.flatMap { id in index.certificates.contains { $0.id == id } ? nil : id }
@@ -172,6 +172,54 @@ public final class CertificateStore {
 			throw CertificateImportError.storageFailed(error.localizedDescription)
 		}
 		return stored
+	}
+
+	/// Puts the renewed files of the pair `id` in its place (4 Dec 2026): its
+	/// ID, its name, its place in the list and in use stay, so whatever
+	/// names it carries on, and the new .p12, profile and password replace
+	/// the old ones. Its revocation check starts over. Throws
+	/// `alreadyImported` when they're the files it has, and puts the old
+	/// files and password back when saving fails.
+	@discardableResult
+	public func replace(_ id: UUID, with validated: ValidatedCertificate, files: CertificateFiles, password: String) throws -> StoredCertificate {
+		guard let p12 = files.p12?.data, let profile = files.profile?.data else {
+			throw files.p12 == nil ? CertificateImportError.missingP12 : CertificateImportError.missingProfile
+		}
+		guard let position = index.certificates.firstIndex(where: { $0.id == id }) else {
+			throw CertificateImportError.storageFailed("It was deleted meanwhile.")
+		}
+		let old = index.certificates[position]
+		if CertificateRenewal.holder(of: validated, among: [old]) != nil {
+			throw CertificateImportError.alreadyImported(old.displayName, expiresAt: old.expiresAt)
+		}
+		var renewed = old
+		renewed.certificate = validated.certificate
+		renewed.profile = validated.profile
+		renewed.revocation = nil
+		// Kept per profile, as an import does.
+		renewed.deviceConfirmedAt = old.profile.uuid == validated.profile.uuid
+			? old.deviceConfirmedAt
+			: index.certificates.first { $0.id != id && $0.profile.uuid == validated.profile.uuid }?.deviceConfirmedAt
+
+		let p12File = p12URL(for: id), profileFile = profileURL(for: id)
+		let oldP12 = try? Data(contentsOf: p12File)
+		let oldProfile = try? Data(contentsOf: profileFile)
+		let oldPassword = (try? secrets.password(for: id)) ?? nil
+		do {
+			try FileManager.default.createDirectory(at: folder(for: id), withIntermediateDirectories: true)
+			try write(p12, to: p12File)
+			try write(profile, to: profileFile)
+			try secrets.setPassword(password, for: id)
+			var updated = index
+			updated.certificates[position] = renewed
+			try save(updated)
+		} catch {
+			if let oldP12 { try? write(oldP12, to: p12File) }
+			if let oldProfile { try? write(oldProfile, to: profileFile) }
+			if let oldPassword { try? secrets.setPassword(oldPassword, for: id) }
+			throw CertificateImportError.storageFailed(error.localizedDescription)
+		}
+		return renewed
 	}
 
 	/// Removes a pair, its files and its password. If it was the default,

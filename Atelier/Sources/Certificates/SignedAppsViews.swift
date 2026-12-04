@@ -39,10 +39,13 @@ struct SignedApps {
 	/// Off this iPhone, with their data kept, by name.
 	let offloaded: [InstallRecord]
 
-	init(signerID: UUID, appleID: StoredAppleID?, installs: [InstallRecord], installer: InstallModel) {
+	/// `oldIDs`: the old files a certificate's renewed ones took the place
+	/// of, which its apps not yet signed again are noted with (4 Dec 2026).
+	init(signerID: UUID, oldIDs: Set<UUID> = [], appleID: StoredAppleID?, installs: [InstallRecord], installer: InstallModel) {
 		let byName: (String, String) -> Bool = { $0.localizedStandardCompare($1) == .orderedAscending }
-		let offloaded = installs
-			.filter { $0.certificateID == signerID && installer.disabledApps[$0.bundleID] != nil && InstallModel.presence(of: $0) != .installed }
+		let signed = installs.filter { $0.certificateID.map { $0 == signerID || oldIDs.contains($0) } ?? false }
+		let offloaded = signed
+			.filter { installer.disabledApps[$0.bundleID] != nil && InstallModel.presence(of: $0) != .installed }
 			.sorted { byName($0.name, $1.name) }
 		self.offloaded = offloaded
 		if let account = appleID, account.isFree {
@@ -57,8 +60,8 @@ struct SignedApps {
 		} else {
 			places = nil
 			let offloadedIDs = Set(offloaded.map(\.bundleID))
-			here = installs
-				.filter { $0.certificateID == signerID && !offloadedIDs.contains($0.bundleID) && InstallModel.presence(of: $0) != .deleted }
+			here = signed
+				.filter { !offloadedIDs.contains($0.bundleID) && InstallModel.presence(of: $0) != .deleted }
 				.sorted { byName($0.name, $1.name) }
 				.map { Entry(id: $0.bundleID, name: $0.name, install: $0) }
 			others = []
@@ -97,7 +100,7 @@ struct SignedAppsRow: View {
 	private var installer: InstallModel { .shared }
 
 	var body: some View {
-		let apps = SignedApps(signerID: signerID, appleID: appleID, installs: installs, installer: installer)
+		let apps = SignedApps(signerID: signerID, oldIDs: CertificatesModel.shared.replacedIDs(of: signerID), appleID: appleID, installs: installs, installer: installer)
 		if apps.isEmpty {
 			label(apps)
 		} else {
@@ -170,7 +173,7 @@ struct SignedAppsView: View {
 
 	var body: some View {
 		let appleID = certificates.appleID(signerID)
-		let apps = SignedApps(signerID: signerID, appleID: appleID, installs: installs, installer: installer)
+		let apps = SignedApps(signerID: signerID, oldIDs: certificates.replacedIDs(of: signerID), appleID: appleID, installs: installs, installer: installer)
 		let isFree = appleID?.isFree == true
 		Form {
 			if isFree, let places = apps.places {

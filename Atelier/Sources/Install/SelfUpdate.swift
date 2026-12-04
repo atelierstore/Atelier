@@ -378,18 +378,24 @@ final class SelfUpdate {
 		} else if installed != nil {
 			// As it noted when it signed itself.
 		} else if !isInstalledWith(record.certificateID, certificates: certificates) {
-			let found = installedCertificate(in: certificates)
+			let found = installedCertificate(in: certificates) ?? retiredCertificate(in: certificates)
 			if record.certificateID != found { record.certificateID = found }
 		}
 		if context.hasChanges { try? context.save() }
 		syncAppleID(certificates: certificates)
 	}
 
-	/// Whether `id` is a certificate Atelier's profile is, or lists. With
-	/// that profile unreadable, whatever was noted stands.
+	/// Whether `id` is a certificate Atelier's profile is, or lists, also
+	/// one deleted, or old files whose renewed ones took their place (4 Dec
+	/// 2026), which Atelier stays noted with until it's signed again, so it
+	/// still says when they run out and waits in Re-sign. With that profile
+	/// unreadable, whatever was noted stands.
 	private func isInstalledWith(_ id: UUID?, certificates: CertificatesModel) -> Bool {
 		guard let installedProfile else { return true }
-		guard let id, let certificate = certificates.certificates.first(where: { $0.id == id }) else { return false }
+		guard let id else { return false }
+		guard let certificate = certificates.certificates.first(where: { $0.id == id }) else {
+			return certificates.retired[id]?.signs(with: installedProfile) ?? false
+		}
 		return certificate.profile.uuid == installedProfile.uuid || installedProfile.allows(certificate.certificate)
 	}
 
@@ -401,6 +407,18 @@ final class SelfUpdate {
 		if let same = all.first(where: { $0.profile.uuid == installedProfile.uuid }) { return same.id }
 		let listed = all.filter { installedProfile.allows($0.certificate) }
 		return (listed.first { $0.profile.applicationIdentifier == installedProfile.applicationIdentifier } ?? listed.first)?.id
+	}
+
+	/// With none of those, the old files or the deleted certificate the
+	/// profile Atelier was installed with is, or lists: old files first,
+	/// then the latest to run out (4 Dec 2026).
+	private func retiredCertificate(in certificates: CertificatesModel) -> UUID? {
+		guard let installedProfile else { return nil }
+		let rank = { (retired: RetiredCertificate) in retired.replacedBy == nil ? 1 : 0 }
+		let found = certificates.retired
+			.filter { $0.value.signs(with: installedProfile) }
+			.min { (rank($0.value), $1.value.expiresAt) < (rank($1.value), $0.value.expiresAt) }
+		return found?.key
 	}
 
 	/// When this build was installed: when iOS put its bundle in its folder,

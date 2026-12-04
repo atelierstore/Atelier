@@ -962,7 +962,7 @@ private struct CopiesCard: View {
 	/// "3.3.0 · Signulous Development", or once it's deleted, says so.
 	private func detail(_ install: InstallRecord, deleted: Bool) -> String {
 		let certificate = install.certificateID.flatMap { id in
-			certificates.certificates.first { $0.id == id }?.displayName ?? certificates.retired[id]?.name
+			certificates.certificates.first { $0.id == id }?.displayName ?? certificates.replacement(ofRetired: id)?.displayName ?? certificates.retired[id]?.name
 		}
 		let state = deleted ? "Deleted from this \(ThisDevice.name)" : certificate
 		return [install.version, state].compactMap { $0 }.joined(separator: " · ")

@@ -126,8 +126,8 @@ struct CertificatesView: View {
 		), model: model)
 	}
 
-	/// An imported certificate's row: Use, Use for Installs, Rename and
-	/// Delete.
+	/// An imported certificate's row: Use, Use for Installs, Rename,
+	/// Replace with its renewed files (4 Dec 2026) and Delete.
 	private func certificateRow(_ certificate: StoredCertificate) -> some View {
 		NavigationLink {
 			CertificateDetailView(certificateID: certificate.id)
@@ -153,6 +153,7 @@ struct CertificatesView: View {
 			if certificate.id != model.defaultID {
 				Button("Use for Installs", systemImage: "checkmark.circle") { use(certificate.id) }
 			}
+			Button("Replace…", systemImage: "arrow.triangle.2.circlepath") { model.beginReplace(certificate.id) }
 			if certificateTests {
 				testButtons(for: certificate)
 			}
@@ -348,6 +349,8 @@ struct CertificateDetailView: View {
 						if certificate.id != model.defaultID {
 							Button("Use for Installs", systemImage: "checkmark.circle") { model.makeDefault(certificate.id) }
 						}
+						// For a provider that renews early (4 Dec 2026).
+						Button("Replace…", systemImage: "arrow.triangle.2.circlepath") { model.beginReplace(certificate.id) }
 						Button("Delete", systemImage: "trash", role: .destructive) { pendingMenuDelete = certificate }
 					}
 					.deleteConfirmation(for: $pendingMenuDelete, model: model) { dismiss() }
@@ -371,6 +374,21 @@ struct CertificateDetailView: View {
 					rename: { renaming = certificate },
 					use: { model.makeDefault(certificate.id) }
 				)
+			}
+
+			// Once it's running out, has run out or was revoked: its renewed
+			// files take its place (4 Dec 2026).
+			if CertificateHealth(certificate) != .valid {
+				Section {
+					Button("Replace with Renewed Certificate…", systemImage: "arrow.triangle.2.circlepath") {
+						model.beginReplace(certificate.id)
+					}
+					.accessibilityHint("Picks the renewed .p12 and profile")
+				} footer: {
+					Text(certificate.id == model.defaultID
+						? "Got its renewed .p12 and profile? They take this one’s place, under the same name and still in use. Its apps then wait in the Library to be signed again."
+						: "Got its renewed .p12 and profile? They take this one’s place, under the same name. Its apps then wait in the Library to be signed again.")
+				}
 			}
 
 			// Its apps on this iPhone, which it lists when tapped, in a card
