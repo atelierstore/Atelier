@@ -10,7 +10,13 @@
 // On a computer, the page signs Atelier the same way, then shows a QR code
 // of the page that installs it (certificate/install.html), which the
 // iPhone's camera opens in Safari, and follows the install from there.
+//
+// With Install as a Copy on, it's a copy of Atelier (#75), under a bundle
+// ID made up for it and the name typed, for when iOS won't install over
+// the Atelier on the iPhone: the copy then re-signs that one, keeping its
+// data.
 
+import { COPY_NAME, copyName, newCopyBundleID } from "./atelier-copy.js";
 import { CheckError, addFile, examine, revocationRow, summary } from "./checks.js";
 import { formatSize, isSafari, onIOS } from "./link.js";
 import { checkRevocation } from "./ocsp.js";
@@ -66,9 +72,9 @@ if (device === "old" || device === "browser") {
   notice.hidden = false;
 }
 if (onComputer) {
-  $("sign-install").textContent = "Sign and Show Code";
   $("done-text").textContent = "Downloaded by your iPhone";
-  $("done-note").textContent = "iOS installs it now, and it shows up on your iPhone's Home Screen. This site deletes its copy within a minute. If iOS says it can't install Atelier, check with your signing service that your certificate is for your iPhone.";
+  $("done-note").textContent = "iOS installs it now, and it shows up on your iPhone's Home Screen. This site deletes its copy within a minute.";
+  $("done-hint").querySelector("strong").textContent = "Nothing changed on your iPhone's Home Screen?";
 }
 
 // MARK: State
@@ -94,6 +100,8 @@ const state = {
   chosen: null,
   downloaded: null,
   wantsCertificate: true,
+  // Install as a Copy (#75).
+  wantsCopy: false,
   // "idle", "working" (downloading, signing or uploading), "installing"
   // (iOS asks, then downloads it), "code" (on a computer: the code is up
   // for the iPhone to scan), "done" or "failed".
@@ -111,6 +119,20 @@ const HOME_SCREEN = onComputer ? "your iPhone's Home Screen" : "your Home Screen
 const OPEN_WITH = `Open it from ${HOME_SCREEN}. Your certificate is already in it, so Get Ready shows it done, and you can add your sources.`;
 const OPEN_WITHOUT = `Open it from ${HOME_SCREEN}, and add your certificate in Get Ready.`;
 const INCLUDE_TEXT = $("include-text").textContent;
+
+/** What step 3 says: how to open Atelier, or for a copy, `copy` its name,
+ *  how it re-signs the Atelier iOS wouldn't install over (#75), with the
+ *  certificate inside it or not. */
+function showOpenStep(withCertificate, copy = null) {
+  if (!copy) {
+    $("open-title").textContent = "Open Atelier";
+    $("open-text").textContent = withCertificate ? OPEN_WITH : OPEN_WITHOUT;
+    return;
+  }
+  $("open-title").textContent = `Open ${copy}, then re-sign your Atelier`;
+  const setUp = withCertificate ? "set up Direct installs in Get Ready" : "add your certificate and set up Direct installs in Get Ready";
+  $("open-text").textContent = `Open ${copy} and ${setUp}. Your Atelier then shows in its Library under Re-sign. Re-sign it there, and it keeps its data. Then delete ${copy}.`;
+}
 
 // MARK: The signer
 
@@ -392,6 +414,25 @@ include.addEventListener("change", () => {
   update();
 });
 
+const installCopy = $("install-copy");
+const nameInput = $("copy-name");
+installCopy.addEventListener("change", () => {
+  state.wantsCopy = installCopy.checked;
+  reset();
+  update();
+});
+nameInput.addEventListener("input", () => {
+  reset();
+  update();
+});
+// An empty name is the copy's own, once the field is left.
+nameInput.addEventListener("change", () => {
+  if (!nameInput.value.trim()) nameInput.value = COPY_NAME;
+});
+
+/** The copy's name on the Home Screen, while Install as a Copy is on. */
+const copyNameShown = () => (state.wantsCopy ? copyName(nameInput.value) : null);
+
 /** The IPA that's signed: the one the visitor chose, else the newest
  *  release's, once downloaded. */
 const ipaInfo = () => state.chosen?.info ?? (state.downloaded?.url === state.release?.downloadURL ? state.downloaded?.info : null);
@@ -404,14 +445,21 @@ const includesCertificate = () => state.wantsCertificate && (ipaInfo()?.takesCer
 function showRelease() {
   const name = $("release-name");
   const meta = $("release-meta");
-  if (state.chosen) {
+  // A copy goes by its name, its version after it (#75).
+  const copy = copyNameShown();
+  const version = state.chosen ? state.chosen.info.version : state.release?.version;
+  const size = state.chosen ? state.chosen.bytes.length : state.release?.size;
+  if (copy && (state.chosen || state.release)) {
+    name.textContent = copy;
+    meta.textContent = [version, size ? formatSize(size) : null, state.chosen ? "A copy from your file" : "A copy"].filter(Boolean).join(" · ");
+  } else if (state.chosen) {
     name.textContent = state.chosen.info.version ? `Atelier ${state.chosen.info.version}` : "Atelier";
     meta.textContent = `${formatSize(state.chosen.bytes.length)} · From your file`;
   } else if (state.release) {
     name.textContent = `Atelier ${state.release.version}`;
     meta.textContent = state.release.size ? `${formatSize(state.release.size)} · Newest release` : "Newest release";
   } else if (state.source === "missing") {
-    name.textContent = "Atelier";
+    name.textContent = copy ?? "Atelier";
     meta.textContent = "The newest release can't be downloaded here right now";
   }
   $("release-file").hidden = !(state.chosen || state.source === "missing" || state.downloadFailed);
@@ -452,15 +500,18 @@ async function signAndInstall() {
       }
     }
 
+    // A new bundle ID each time, so each copy is a new one (#75).
+    const name = copyNameShown();
+    const copy = name ? { bundleID: newCopyBundleID(), name } : null;
     showProgress(`Signing with ${certificate.teamName}`);
     let signed;
     try {
-      ({ ipa: signed } = await ask({ type: "sign", ipa: ipa.bytes, p12: files.p12.data, profile: files.profile.data, password: secret, packagedCertificate: packaged }));
+      ({ ipa: signed } = await ask({ type: "sign", ipa: ipa.bytes, p12: files.p12.data, profile: files.profile.data, password: secret, packagedCertificate: packaged, copy }));
     } finally {
       endSigner();
     }
 
-    $("open-text").textContent = packaged ? OPEN_WITH : OPEN_WITHOUT;
+    showOpenStep(Boolean(packaged), name);
     if (onComputer) {
       state.signed = { bytes: signed, packaged: Boolean(packaged) };
       return await showCode(run);
@@ -733,7 +784,7 @@ function update() {
   $("choose-hint").textContent = state.checking ? "Checking…" : "From Files, iCloud Drive or a ZIP";
   $("choose-hint").hidden = !state.checking && Boolean(state.files.p12 && state.files.profile);
   showProblem("files-problem", state.pickProblem ?? state.checkProblem);
-  for (const control of [$("choose-files"), password, $("choose-ipa")]) control.disabled = working;
+  for (const control of [$("choose-files"), password, $("choose-ipa"), nameInput]) control.disabled = working;
 
   $("step-sign").classList.toggle("later", !ready);
   $("sign-lede").textContent = !ready
@@ -743,10 +794,18 @@ function update() {
         : "Open this page in Safari on your iPhone to install it.";
   showRelease();
   include.disabled = !ready || working || Boolean(info && !info.takesCertificate);
+  installCopy.disabled = !ready || working;
+  $("copy-name-field").hidden = !state.wantsCopy;
   $("sign-install").disabled = !ready || !state.apple || !(device === "ready" || onComputer) || !(state.chosen || state.release);
+  $("sign-install").textContent = onComputer ? "Sign and Show Code" : state.wantsCopy ? "Sign and Install Copy" : "Sign and Install";
+  // The bars name what's installed, and once iOS has downloaded Atelier
+  // itself, the page says what nothing new on the Home Screen means.
+  const name = copyNameShown();
+  for (const bar of document.querySelectorAll(".bar-name")) bar.textContent = name ?? "Atelier";
+  $("done-hint").hidden = state.wantsCopy;
 
   $("step-open").classList.toggle("later", state.stage !== "done");
-  if (state.stage === "idle") $("open-text").textContent = includesCertificate() ? OPEN_WITH : OPEN_WITHOUT;
+  if (state.stage === "idle") showOpenStep(includesCertificate(), name);
   showOpenNote();
 }
 

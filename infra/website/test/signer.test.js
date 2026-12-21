@@ -7,6 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
+import { COPY_NAME, copyName, isCopyBundleID, newCopyBundleID } from "../public/atelier-copy.js";
 import { bytesReader, hasCMSSignature, inspect } from "../public/macho.js";
 import { PACKAGED_CERTIFICATE, packagedCertificate } from "../public/packaged.js";
 import { parsePlist, writePlist } from "../public/plist.js";
@@ -199,6 +200,59 @@ test("signs Atelier as Atelier signs an IPA", async () => {
   assert.equal(signed.get(`${app}_CodeSignature/`).entry.attributes >>> 16, 0o40755);
   assert.equal(signed.get(`${app}readme.txt`).entry.modified, MODIFIED);
   assert.notEqual(signed.get(`${app}Atelier`).entry.modified, MODIFIED);
+});
+
+test("signs a copy of Atelier under the bundle ID and name it's given (#75)", async () => {
+  const switchBack = { CFBundleURLName: "com.atelier.app.switch-back", CFBundleURLSchemes: ["atelier-com.atelier.app"] };
+  const sources = { CFBundleURLName: "com.atelier.app.source", CFBundleURLSchemes: ["atelier", "altstore"] };
+  const share = writePlist({ CFBundleIdentifier: "com.atelier.app.Share", CFBundleExecutable: "Share", CFBundleDisplayName: "Atelier", NSExtension: { NSExtensionPointIdentifier: "com.apple.share-services" } });
+  const extra = [
+    { path: "Payload/Atelier.app/PlugIns/Share.appex/Share", data: machO(), mode: 0o100755, modified: MODIFIED },
+    { path: "Payload/Atelier.app/PlugIns/Share.appex/Info.plist", data: share, mode: 0o100644, modified: MODIFIED },
+    { path: "Payload/Atelier.app/fr.lproj/InfoPlist.strings", data: writePlist({ CFBundleDisplayName: "Atelier" }), mode: 0o100644, modified: MODIFIED },
+  ];
+  const bundleID = "com.atelier.app.copy.k7x2m9qp";
+  const signed = await unzip(await signIPA(zsign, {
+    ipa: await ipa({ extra, infoValues: { CFBundleDisplayName: "Atelier", CFBundleURLTypes: [sources, switchBack] } }),
+    ...SIGNING,
+    copy: { bundleID, name: "Atelier Copy" },
+  }));
+  const app = "Payload/Atelier.app/";
+  const info = parsePlist(signed.get(`${app}Info.plist`).data);
+  assert.equal(info.CFBundleIdentifier, bundleID);
+  assert.equal(info.CFBundleDisplayName, "Atelier Copy");
+  // Its own way back from LocalDevVPN; the source schemes stay.
+  assert.deepEqual(info.CFBundleURLTypes.map((type) => type.CFBundleURLSchemes), [["atelier", "altstore"], [`atelier-${bundleID}`]]);
+  // What Atelier reads to know it's a copy (CopyMarker): copy 2 to its own
+  // Library, installed as this bundle ID.
+  assert.deepEqual(JSON.parse(info.AtelierCopy), {
+    numberedID: "com.atelier.app.atelier2",
+    settings: { bundleID, hasPicture: false, removesURLSchemes: false, sharesAppGroups: true },
+  });
+  assert.equal(parsePlist(signed.get(`${app}PlugIns/Share.appex/Info.plist`).data).CFBundleIdentifier, `${bundleID}.Share`);
+  assert.equal(parsePlist(signed.get(`${app}fr.lproj/InfoPlist.strings`).data).CFBundleDisplayName, "Atelier Copy");
+  // The framework's own bundle ID isn't under Atelier's, so it stays.
+  assert.equal(parsePlist(signed.get(`${app}Frameworks/Kit.framework/Info.plist`).data).CFBundleIdentifier, "com.atelier.kit");
+  for (const binary of ["Atelier", "PlugIns/Share.appex/Share"]) {
+    assert.ok(hasCMSSignature(bytesReader(signed.get(app + binary).data)), binary);
+  }
+  // The signature seals what changed.
+  const seal = parsePlist(signed.get(`${app}_CodeSignature/CodeResources`).data);
+  assert.ok(seal.files2["fr.lproj/InfoPlist.strings"]);
+});
+
+test("makes up a copy's bundle ID, and takes its name as typed (#75)", () => {
+  const ids = new Set(Array.from({ length: 50 }, () => newCopyBundleID()));
+  assert.equal(ids.size, 50);
+  for (const id of ids) assert.ok(isCopyBundleID(id), id);
+  // Bytes from 252 up are passed over, so each letter is as likely.
+  const bytes = [255, 252, 0, 1, 35, 36, 71, 251, 9, 10, 0, 0, 0, 0, 0, 0];
+  assert.equal(newCopyBundleID((array) => (array.set(bytes), array)), "com.atelier.app.copy.ab9a99jk");
+  assert.equal(isCopyBundleID("com.atelier.app"), false);
+  assert.equal(isCopyBundleID("com.atelier.app.copy.k7x2m9qp.Share"), false);
+  assert.equal(copyName("  My\tAtelier   Copy "), "My Atelier Copy");
+  assert.equal(copyName("   "), COPY_NAME);
+  assert.equal(copyName("x".repeat(60)).length, 40);
 });
 
 test("leaves the certificate out when the page does, and any the IPA had", async () => {

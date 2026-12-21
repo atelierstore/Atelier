@@ -369,6 +369,18 @@ test("only Atelier is kept", async () => {
   assert.equal(object.storage.alarm, null);
 });
 
+test("copies of Atelier from the certificate page are kept, under the bundle IDs it makes them (#75)", async () => {
+  const apps = namespace();
+  const copy = zip([PLIST_PATH, INFO_PLIST.replace("com.atelier.app", "com.atelier.app.copy.k7x2m9qp").replace("<string>Atelier</string>", "<string>Atelier Copy</string>")]);
+  const response = await upload(apps, copy);
+  assert.equal(response.status, 201);
+  // Others under com.atelier.app aren't.
+  for (const id of ["com.atelier.app.copy.K7X2M9QP", "com.atelier.app.copy.k7x2m9q", "com.atelier.app.atelier2", "com.atelier.app.copy.k7x2m9qp.Share"]) {
+    const other = await upload(namespace(), zip([PLIST_PATH, INFO_PLIST.replace("com.atelier.app", id)]));
+    assert.equal(other.status, 422, id);
+  }
+});
+
 test("what isn't an IPA isn't kept", async () => {
   const apps = namespace();
   const response = await upload(apps, new TextEncoder().encode("not an IPA"));
