@@ -152,6 +152,13 @@ final class InstallModel {
 		var afterwards: [Job] = []
 		fileprivate let input: Input
 
+		/// In a copy of Atelier, an install over Atelier itself, from its
+		/// row in the copy's Library (#75): another app to the copy, which
+		/// signs it as `com.atelier.app`, with the certificate inside.
+		@MainActor var installsOriginal: Bool {
+			target == .original && SelfUpdate.shared.isOriginal(replacesBundleID)
+		}
+
 		/// Put Back in the Library rather than an install (#96).
 		var isPutBack: Bool {
 			if case .putBack = input { return true }
@@ -2111,9 +2118,31 @@ final class InstallModel {
 			let scan = DeviceScan(versions: Dictionary(apps.map { ($0.bundleID, $0.version) }, uniquingKeysWith: { first, _ in first }))
 			DeviceScanStore.shared.save(scan)
 			InstalledApps.apply(scan, in: context)
+			if SelfUpdate.shared.isCopy { await noteOriginal(in: scan, context: context) }
 			return nil
 		} catch {
 			return InstallProblem(error).message
+		}
+	}
+
+	/// In a copy of Atelier (#75), Atelier itself, as a scan found it: in
+	/// the copy's Library with what installd says of it, for Re-sign to
+	/// sign it again when iOS won't install over it with the copy's
+	/// certificate; out of it once it's gone, unless an install of it, which
+	/// deletes it first, waits or runs.
+	private func noteOriginal(in scan: DeviceScan, context: ModelContext) async {
+		let bundleID = SelfUpdate.sourceBundleID
+		guard scan.versions[bundleID] != nil else {
+			guard let record = InstalledApps.record(bundleID, in: context), job(ofLibraryApp: bundleID, key: SelfUpdate.originalAppKey) == nil else { return }
+			context.delete(record)
+			try? context.save()
+			return
+		}
+		do {
+			guard let installed = try await pairingInstaller.appRecord(of: bundleID) else { return }
+			SelfUpdate.shared.noteOriginal(installed, seenAt: scan.scannedAt, in: context)
+		} catch {
+			// The next scan asks again.
 		}
 	}
 
@@ -2266,6 +2295,9 @@ final class InstallModel {
 		if !job.isSelf, let version = Self.ownVersion(of: job) {
 			job = Self.ownInstall(job, version: version)
 		}
+		// Atelier itself, in a copy (#75): its install shows in its own row,
+		// not in the copy's.
+		if job.installsOriginal { job.app = SelfUpdate.originalAppKey }
 		if job.isSelf {
 			// It closes Atelier: never by itself, and one at a time.
 			guard !job.automatic, !hasSelfInstall else { return }
@@ -2523,6 +2555,9 @@ final class InstallModel {
 		// A copy of Atelier is another app, with a bundle ID of its own,
 		// unless it's the one running (#113).
 		guard job.target == .original || job.target == own.target else { return nil }
+		// So is Atelier itself to a copy, which re-signs or updates it from
+		// its Library (#75).
+		if job.installsOriginal { return nil }
 		switch job.input {
 		case .source(let source):
 			guard own.isOwnApp(source.app.bundleID) else { return nil }
@@ -3536,7 +3571,9 @@ final class InstallModel {
 			// keeps them in folders of the app's own in the certificate's
 			// group, when its profile has groups of its own but not the app's.
 			options.appGroups = appleIDSigning?.appGroups ?? [:]
-			if !options.appGroups.isEmpty || appleIDSigning == nil {
+			// Not Atelier itself, which a copy signs as Atelier signs itself
+			// (#24, #75).
+			if !options.appGroups.isEmpty || appleIDSigning == nil, !job.installsOriginal {
 				if signedCopy?.choice.settings.sharesAppGroups == false {
 					log.append(appleIDSigning == nil
 						? "app groups: Share App Groups is off, so any the app has aren't kept in the certificate's"
@@ -3618,6 +3655,15 @@ final class InstallModel {
 		guard let info = try? IPAInfo.read(ipaAt: ipa) else { return }
 		let isOriginal = job.target == .original
 		let isOwn = SelfUpdate.shared.isOwnApp(info.bundleID)
+		// Atelier itself, which a copy signs as it is, with the certificate
+		// inside, as the certificate page puts it in (#75): it opens ready,
+		// whatever its Keychain kept.
+		if isOriginal, isOwn, job.installsOriginal {
+			if job.appleID == nil, info.bundleID == SelfUpdate.sourceBundleID {
+				options.packagedCertificate = packagedCertificate(identity, of: job, in: info, into: info.name)
+			}
+			return
+		}
 		// Atelier itself signs as it is (#24).
 		if isOriginal, isOwn { return }
 		// An Apple ID's apps and copies are numbered from the app's bundle ID
@@ -3682,9 +3728,9 @@ final class InstallModel {
 	/// for the copy to import on its first launch, with this iPhone's UDID
 	/// once the setup has read it. Left out of a copy of a build that
 	/// doesn't look for one, which its Info.plist says.
-	private func packagedCertificate(_ identity: SigningIdentity, of job: Job, in info: IPAInfo) -> PackagedCertificate? {
+	private func packagedCertificate(_ identity: SigningIdentity, of job: Job, in info: IPAInfo, into app: String = "the copy") -> PackagedCertificate? {
 		guard info.takesCertificate else {
-			log.append("certificate: left out, as \(info.name) \(Self.displayVersion(of: info)) doesn't look for one, so the copy starts without it")
+			log.append("certificate: left out, as \(info.name) \(Self.displayVersion(of: info)) doesn't look for one, so \(app) starts without it")
 			return nil
 		}
 		do {
@@ -3697,10 +3743,10 @@ final class InstallModel {
 				udid: udid
 			)
 			let withUDID = udid == nil ? "" : " and this \(ThisDevice.name)'s UDID"
-			log.append("certificate: put in the copy with its password\(withUDID), for the copy to import on its first launch")
+			log.append("certificate: put in \(app) with its password\(withUDID), for it to import on its first launch")
 			return certificate
 		} catch {
-			log.append("certificate: left out, as it couldn't be read (\(error.localizedDescription)), so the copy starts without it")
+			log.append("certificate: left out, as it couldn't be read (\(error.localizedDescription)), so \(app) starts without it")
 			return nil
 		}
 	}

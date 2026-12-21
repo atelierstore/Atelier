@@ -42,6 +42,10 @@ struct LibraryView: View {
 	/// Each app's last re-sign, by bundle ID: one that failed says why in
 	/// the Re-sign section, one that's done says so in Installed (#20).
 	@State private var resignJobs: [String: String] = [:]
+	/// Apps re-signed without their data, as asked once it couldn't be
+	/// copied (#96), by bundle ID: Atelier itself, in a copy, says so once
+	/// it's back (#75).
+	@State private var resignedWithoutData: Set<String> = []
 	/// Re-signing that would delete apps first, waiting to be confirmed.
 	@State private var confirmingResign: ResignConfirmation?
 	/// The app whose kept data Put Back asks about first (#96).
@@ -78,6 +82,13 @@ struct LibraryView: View {
 					AppDetailView(link: link, openSource: { path.append(SourceAppsLink(url: $0)) }, openInstall: { path.append($0) })
 				}
 				.onAppear { installer.refreshKeptData() }
+				// In a copy of Atelier, Atelier itself shows once Direct installs
+				// find it (#75): looked for whenever the Library opens, without
+				// connecting LocalDevVPN, as a pull down does.
+				.task(id: routeA.isSetUp) {
+					guard routeA.isSetUp, SelfUpdate.shared.isCopy, !installer.isRunning else { return }
+					_ = await installer.scanDevice(into: context, startingVPN: false)
+				}
 				// With the setup finished, pulling down checks which apps are
 				// still on this iPhone and their versions (#17).
 				.modifier(DeviceScanRefresh(enabled: routeA.isSetUp) {
@@ -178,6 +189,9 @@ struct LibraryView: View {
 		let needsResign = { (item: LibraryItem) in
 			item.needsResign || installer.isResigning(item.install.bundleID)
 				|| (renewals.isRenewing(item.install.bundleID) && item.signedWithOldCertificate)
+				// Atelier itself, in a copy, stays once re-signed, with what
+				// to do next (#75).
+				|| (item.isOriginal && isJustResigned(item))
 		}
 		let toResign = items.filter { needsResign($0) && !resignGroupedIDs.contains($0.install.bundleID) }
 		let inResign = { (item: LibraryItem) in needsResign(item) || resignGroupedIDs.contains(item.install.bundleID) }
@@ -457,6 +471,8 @@ extension LibraryView {
 
 	/// The source it was installed from, by name.
 	private func sourceName(of item: LibraryItem) -> String {
+		// Atelier itself, in a copy of it (#75).
+		if item.isOriginal { return "Your Atelier" }
 		if let listing = item.listing { return listing.source.name }
 		guard let url = item.install.sourceURL else { return "IPA file" }
 		return sourceRecords.first { $0.url == url }?.name ?? "Removed source"
@@ -573,14 +589,18 @@ extension LibraryView {
 				}
 			}
 		} else if !items.isEmpty {
-			// Not one that's being re-signed (12 Nov 2026).
-			let resignable = items.filter { (notes[$0.install.bundleID]?.canResign ?? false) && !installer.isResigning($0.install.bundleID) }
+			// Atelier itself, in a copy, once the copy re-signed it (#75).
+			let resignedOriginal = items.first { $0.isOriginal && isJustResigned($0) }
+			// Not one that's being re-signed (12 Nov 2026), nor that one.
+			let resignable = items.filter { (notes[$0.install.bundleID]?.canResign ?? false) && !installer.isResigning($0.install.bundleID) && $0.install.bundleID != resignedOriginal?.install.bundleID }
 			// Apps installed with an Apple ID get it a new certificate, one
 			// Apple ID at a time, rather than going with Re-sign All.
 			let resignAll = resignable.filter { !$0.resignsWithNewCertificate }
 			Section {
 				ForEach(items) { item in
-					row(item, showsUpdate: false, resign: notes[item.install.bundleID], actions: actions)
+					// Says it's re-signed, with Open, rather than what re-signing
+					// does.
+					row(item, showsUpdate: false, resign: item.install.bundleID == resignedOriginal?.install.bundleID ? nil : notes[item.install.bundleID], actions: actions)
 				}
 				// Not for apps whose Apple ID gets a new certificate.
 				if target == nil, items.contains(where: { !$0.resignsWithNewCertificate }) {
@@ -603,7 +623,8 @@ extension LibraryView {
 							if case .reinstallRequired? = notes[item.install.bundleID]?.kind { return true }
 							return false
 						}.count,
-						target: target
+						target: target,
+						resignedOriginal: resignedOriginal.map { (item: $0, data: originalData(of: $0)) }
 					)
 				}
 			}
@@ -635,6 +656,13 @@ extension LibraryView {
 	/// if that's what stopped it (#96).
 	private func dataFailure(of item: LibraryItem) -> AppDataCopyFailure? {
 		resignJobs[item.install.bundleID].flatMap { installer.dataFailures[$0] }
+	}
+
+	/// What became of the data of Atelier itself, once a copy re-signed it
+	/// (#75).
+	private func originalData(of item: LibraryItem) -> ResignFooter.OriginalData {
+		if installer.dataWaits(for: item.install.bundleID) { return .waits }
+		return resignedWithoutData.contains(item.install.bundleID) ? .dropped : .kept
 	}
 
 	/// Whether the app's last re-sign is done and didn't fail.
@@ -697,6 +725,9 @@ extension LibraryView {
 	/// are in `deletingFirst`, with their data unless `keepingData` is false
 	/// (#96). Several go as a group, as Update All's do.
 	private func startResign(_ items: [LibraryItem], with target: StoredCertificate, deletingFirst: Set<String>, keepingData: Bool = true) {
+		for item in items {
+			if keepingData { resignedWithoutData.remove(item.install.bundleID) } else { resignedWithoutData.insert(item.install.bundleID) }
+		}
 		if items.count == 1, let item = items.first {
 			resignJobs[item.install.bundleID] = actions.resign(item, with: target, deletingFirst: deletingFirst.contains(item.install.bundleID), keepingData: keepingData)
 		} else {

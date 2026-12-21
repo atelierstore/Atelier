@@ -108,6 +108,24 @@ final class SelfUpdate {
 		install.bundleID == bundleID
 	}
 
+	/// A copy of Atelier (#113), such as one the certificate page installs
+	/// (#75), rather than Atelier itself.
+	var isCopy: Bool {
+		target != .original && bundleID != Self.sourceBundleID
+	}
+
+	/// Whether `bundleID` is Atelier itself while this is a copy of it
+	/// (#75): another app to the copy, which re-signs it from its Library
+	/// when iOS won't install over it with the copy's certificate.
+	func isOriginal(_ bundleID: String?) -> Bool {
+		isCopy && bundleID == Self.sourceBundleID
+	}
+
+	/// How the install queue knows the installs of Atelier itself in a copy
+	/// of it (#75), apart from the copy's own updates, which go by
+	/// `appKey`.
+	nonisolated static let originalAppKey = InstallModel.AppKey(bundleID: sourceBundleID, sourceURL: nil)
+
 	/// The copy of Atelier this is (#113), by what its Info.plist says, as
 	/// one installed under an App ID of the user's choosing has no number
 	/// in its bundle ID, else by its bundle ID: a copy installs its own
@@ -401,6 +419,39 @@ final class SelfUpdate {
 		if let same = all.first(where: { $0.profile.uuid == installedProfile.uuid }) { return same.id }
 		let listed = all.filter { installedProfile.allows($0.certificate) }
 		return (listed.first { $0.profile.applicationIdentifier == installedProfile.applicationIdentifier } ?? listed.first)?.id
+	}
+
+	/// In a copy of Atelier (#75), notes Atelier itself in the copy's
+	/// Library from installd's record of it, `installed`, which Direct
+	/// installs read when they found it, `seenAt`: its version, and the App
+	/// ID iOS has for it, which decides whether the copy's certificate can
+	/// install over it. The certificate it was installed with is unknown,
+	/// so it's in Re-sign, until the copy re-signs it; one installed for
+	/// another App ID since is unknown again.
+	func noteOriginal(_ installed: InstalledAppRecord, seenAt: Date, in context: ModelContext) {
+		guard isCopy, installed.bundleID == Self.sourceBundleID else { return }
+		let version = installed.version.isEmpty ? installed.build : installed.version
+		let record: InstallRecord
+		if let existing = InstalledApps.record(installed.bundleID, in: context) {
+			record = existing
+		} else {
+			record = InstallRecord(bundleID: installed.bundleID, name: Self.sourceName, version: version, installedAt: seenAt)
+			context.insert(record)
+		}
+		let name = installed.displayName.isEmpty ? Self.sourceName : installed.displayName
+		if record.name != name { record.name = name }
+		let build = installed.build.isEmpty ? nil : installed.build
+		if record.version != version || record.buildVersion != build {
+			record.version = version
+			record.buildVersion = build
+		}
+		if record.sourceURL != Self.sourceURL { record.sourceURL = Self.sourceURL }
+		if record.applicationIdentifier != installed.applicationIdentifier || record.teamID != installed.teamID {
+			if record.applicationIdentifier != nil { record.certificateID = nil }
+			record.applicationIdentifier = installed.applicationIdentifier
+			record.teamID = installed.teamID
+		}
+		if context.hasChanges { try? context.save() }
 	}
 
 	/// When this build was installed: when iOS put its bundle in its folder,
