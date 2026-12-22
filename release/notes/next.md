@@ -7,3 +7,4 @@
 ## Behind the scenes
 
 - The website keeps the certificate page's signed copies of Atelier for iOS to install, as it does Atelier itself (#76).
+- A build whose signing fails, as it does once the certificate in CI's secrets has expired, still shares its unsigned IPA, and the certificate page signs one of those builds when its link names it (`?ipa=`), for trying a pull request's Atelier (#76).

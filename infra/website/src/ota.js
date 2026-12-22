@@ -14,6 +14,7 @@
 // downloads can't be read by other sites' pages.
 
 import { isCopyBundleID } from "../public/atelier-copy.js";
+import { buildIPA } from "../public/release.js";
 import { HEADERS, json } from "./http.js";
 import { IPAError, readInfo } from "./ipa.js";
 import { tally } from "./stats.js";
@@ -51,7 +52,10 @@ const RELEASE_IPA = /^https:\/\/github\.com\/atelierstore\/atelier\/releases\/do
  *  - GET /ota/<token>/manifest.plist is the manifest iOS reads, and GET or
  *    HEAD /ota/<token>/Atelier.ipa the IPA.
  *  - GET /ota/release?url=<one of Atelier's releases' IPAs> passes that IPA
- *    on from GitHub. `fetchImpl` is for tests. */
+ *    on from GitHub, and ?url=<one of CI's unsigned builds> (buildIPA) that
+ *    build, for trying a pull request's on the page (#75). `fetchImpl`
+ *    reads them: index.js's reads the site's own builds without going
+ *    out. */
 export async function ota(request, apps, fetchImpl = fetch) {
   const url = new URL(request.url);
   if (url.pathname === "/ota") return upload(request, apps);
@@ -141,23 +145,28 @@ export function newToken() {
 
 async function release(request, fetchImpl) {
   if (request.method !== "GET") return notAllowed("GET");
-  const address = new URL(request.url).searchParams.get("url");
-  if (!isRelease(address)) return json({ error: "url isn't one of Atelier's releases" }, 400);
-  // A time limit for GitHub's answer, not for its body, which comes as fast
-  // as the page takes it.
+  const url = new URL(request.url);
+  const address = url.searchParams.get("url");
+  const build = buildIPA(address, url.origin);
+  if (!build && !isRelease(address)) return json({ error: "url isn't one of Atelier's releases or builds" }, 400);
+  const from = build ? "this site's builds" : "GitHub";
+  // A time limit for the answer, not for its body, which comes as fast as
+  // the page takes it.
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 15_000);
   let response;
   try {
     response = await fetchImpl(address, { headers: { "User-Agent": "Atelier" }, signal: abort.signal });
   } catch {
-    return json({ error: "GitHub can't be reached." }, 502);
+    return json({ error: `${from} can't be reached.` }, 502);
   } finally {
     clearTimeout(timer);
   }
   if (!response.ok) {
     response.body?.cancel().catch(() => {});
-    return json({ error: `GitHub answered HTTP ${response.status}.` }, 502);
+    // Builds are kept for 7 days (builds.js).
+    if (build && response.status === 404) return json({ error: "this build is no longer kept here, as builds are kept for 7 days." }, 502);
+    return json({ error: `${from} answered HTTP ${response.status}.` }, 502);
   }
   const length = response.headers.get("Content-Length");
   if (Number(length) > MAX_SIZE) {
@@ -169,7 +178,7 @@ async function release(request, fetchImpl) {
       "Content-Type": "application/octet-stream",
       ...(length ? { "Content-Length": length } : {}),
       ...HEADERS,
-      // A release's files don't change.
+      // A release's files don't change, nor do a build's.
       "Cache-Control": "public, max-age=3600",
     },
   });

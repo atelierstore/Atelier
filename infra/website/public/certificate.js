@@ -23,7 +23,7 @@ import { checkRevocation } from "./ocsp.js";
 import { packagedCertificate } from "./packaged.js";
 import { PlistError } from "./plist.js";
 import { qrCode, qrPath } from "./qr.js";
-import { ATELIER_BUNDLE_ID, newestRelease } from "./release.js";
+import { ATELIER_BUNDLE_ID, buildIPA, newestRelease } from "./release.js";
 import { SignError, readAppInfo } from "./signer.js";
 import { tallyOnce } from "./tally.js";
 import { concat } from "./zip.js";
@@ -376,15 +376,27 @@ const blocked = () => Boolean(state.certificate?.blocked || state.apple?.state =
 
 // MARK: Step 2: Atelier
 
-fetch(SOURCE_URL)
-  .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
-  .then((source) => {
-    state.release = newestRelease(source);
-    state.source = state.release ? "loaded" : "missing";
-  })
-  // Unreachable or unreadable: the page asks for the IPA as a file.
-  .catch(() => { state.source = "missing"; })
-  .finally(update);
+/** One of CI's builds, which ?ipa= names, signed in place of the newest
+ *  release, for trying a pull request's build (#75). */
+const testBuild = buildIPA(new URLSearchParams(location.search).get("ipa"), location.origin);
+
+if (testBuild) {
+  // Its version shows once it's downloaded.
+  state.release = { version: null, downloadURL: testBuild, size: null, date: null, sha256: null, build: true };
+  state.source = "loaded";
+  // Once the page's script has run, as the source's answer would be.
+  Promise.resolve().then(update);
+} else {
+  fetch(SOURCE_URL)
+    .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
+    .then((source) => {
+      state.release = newestRelease(source);
+      state.source = state.release ? "loaded" : "missing";
+    })
+    // Unreachable or unreadable: the page asks for the IPA as a file.
+    .catch(() => { state.source = "missing"; })
+    .finally(update);
+}
 
 $("choose-ipa").addEventListener("click", () => $("ipa-input").click());
 
@@ -447,17 +459,21 @@ function showRelease() {
   const meta = $("release-meta");
   // A copy goes by its name, its version after it (#75).
   const copy = copyNameShown();
-  const version = state.chosen ? state.chosen.info.version : state.release?.version;
-  const size = state.chosen ? state.chosen.bytes.length : state.release?.size;
+  // A build's version and size, once it's downloaded.
+  const downloaded = state.downloaded?.url === state.release?.downloadURL ? state.downloaded : null;
+  const version = state.chosen ? state.chosen.info.version : (state.release?.version ?? downloaded?.info.version);
+  const size = state.chosen ? state.chosen.bytes.length : (state.release?.size ?? downloaded?.bytes.length);
+  const isBuild = !state.chosen && state.release?.build;
   if (copy && (state.chosen || state.release)) {
     name.textContent = copy;
-    meta.textContent = [version, size ? formatSize(size) : null, state.chosen ? "A copy from your file" : "A copy"].filter(Boolean).join(" · ");
+    meta.textContent = [version, size ? formatSize(size) : null, state.chosen ? "A copy from your file" : isBuild ? "A copy of a test build" : "A copy"].filter(Boolean).join(" · ");
   } else if (state.chosen) {
     name.textContent = state.chosen.info.version ? `Atelier ${state.chosen.info.version}` : "Atelier";
     meta.textContent = `${formatSize(state.chosen.bytes.length)} · From your file`;
   } else if (state.release) {
-    name.textContent = `Atelier ${state.release.version}`;
-    meta.textContent = state.release.size ? `${formatSize(state.release.size)} · Newest release` : "Newest release";
+    name.textContent = version ? `Atelier ${version}` : "Atelier";
+    const label = isBuild ? "Test build" : "Newest release";
+    meta.textContent = size ? `${formatSize(size)} · ${label}` : label;
   } else if (state.source === "missing") {
     name.textContent = copy ?? "Atelier";
     meta.textContent = "The newest release can't be downloaded here right now";

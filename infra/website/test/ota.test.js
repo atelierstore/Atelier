@@ -478,6 +478,45 @@ test("only Atelier's releases are passed on", async () => {
   }
 });
 
+const BUILD_TOKEN = "0123456789abcdef0123456789abcdef";
+
+test("CI's unsigned builds are passed on too, from atelierstore.app or this site (#75)", async () => {
+  for (const address of [
+    `https://atelierstore.app/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`,
+    `${SITE}/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`,
+  ]) {
+    const asked = [];
+    const fetchImpl = async (url) => {
+      asked.push(url);
+      return new Response("IPA", { headers: { "Content-Length": "3" } });
+    };
+    const response = await ota(releaseRequest(address), namespace(), fetchImpl);
+    assert.equal(response.status, 200, address);
+    assert.equal(await response.text(), "IPA");
+    assert.deepEqual(asked, [address]);
+  }
+  const gone = await ota(releaseRequest(`https://atelierstore.app/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`), namespace(), async () => new Response("", { status: 404 }));
+  assert.equal(gone.status, 502);
+  assert.deepEqual(await gone.json(), { error: "this build is no longer kept here, as builds are kept for 7 days." });
+});
+
+test("only CI's unsigned builds of Atelier are passed on (#75)", async () => {
+  const fetchImpl = async () => assert.fail("asked for it");
+  for (const address of [
+    `https://atelierstore.app/builds/${BUILD_TOKEN}/Atelier.ipa`,
+    `https://example.com/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`,
+    `http://atelierstore.app/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`,
+    `https://atelierstore.app/builds/${BUILD_TOKEN.toUpperCase()}/Atelier-unsigned.ipa`,
+    `https://atelierstore.app/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa?x=1`,
+    `https://atelierstore.app/builds/${BUILD_TOKEN}/../${BUILD_TOKEN}/Atelier-unsigned.ipa`,
+    "https://atelierstore.app/builds/nothex/Atelier-unsigned.ipa",
+  ]) {
+    const response = await ota(releaseRequest(address), namespace(), fetchImpl);
+    assert.equal(response.status, 400, address);
+    assert.deepEqual(await response.json(), { error: "url isn't one of Atelier's releases or builds" });
+  }
+});
+
 test("GitHub's problems are 502s, and a release over the limit a 413", async () => {
   const missing = await ota(releaseRequest(RELEASE), namespace(), async () => new Response("Not Found", { status: 404 }));
   assert.equal(missing.status, 502);
