@@ -67,7 +67,7 @@ Step 3 then says to open the copy and set up Direct installs. In a copy, Atelier
 
 ### A test build
 
-`/certificate?ipa=<address>` signs one of CI's unsigned builds (Builds, below) instead of the newest release, for trying a pull request's Atelier, a copy of it included: the address is `https://atelierstore.app/builds/<token>/Atelier-unsigned.ipa`, percent-encoded, as the build's run lists it, or the same on the page's own site (a Preview's). The page shows it as a Test build, with its version once it's downloaded, and downloads it through `/ota/release`, which passes those builds on as well as Atelier's releases; the Worker reads its own from their Durable Objects (`withOwnBuilds`). Any other address, and the signed IPA, are left out, and the page signs the newest release. A build that's gone (after 7 days) says so.
+`/certificate?ipa=<address>` signs one of CI's unsigned builds (Builds, below) instead of the newest release, for trying a pull request's Atelier, a copy of it included: the address is `https://atelierstore.app/builds/<token>/Atelier-unsigned.ipa`, percent-encoded, as the build's run lists it, or the same on the page's own site (a Preview's). The page shows it as a Test build, with its version once it's downloaded, and downloads it through `/ota/release`, which passes those builds on as well as Atelier's releases; the Worker reads its own from their Durable Objects (`withOwnBuilds`), and a Preview reads atelierstore.app's from the Worker's workers.dev address, as Cloudflare answers a 522 when it asks atelierstore.app. Any other address, and the signed IPA, are left out, and the page signs the newest release. A build that's gone (after 7 days) says so.
 
 ### From a computer
 

@@ -14,7 +14,7 @@
 // downloads can't be read by other sites' pages.
 
 import { isCopyBundleID } from "../public/atelier-copy.js";
-import { buildIPA } from "../public/release.js";
+import { BUILDS_ORIGIN, buildIPA } from "../public/release.js";
 import { HEADERS, json } from "./http.js";
 import { IPAError, readInfo } from "./ipa.js";
 import { tally } from "./stats.js";
@@ -34,6 +34,10 @@ export const BUNDLE_ID = "com.atelier.app";
 export const PART_SIZE = 1 << 20;
 
 const TOKEN = /^[0-9a-f]{32}$/;
+// The site's own workers.dev address (wrangler.toml's name and workers_dev).
+// A Preview, also on workers.dev, reads atelierstore.app's builds from there,
+// as Cloudflare answers a 522 when it asks atelierstore.app.
+const WORKERS_DEV_ORIGIN = "https://atelier-website.atelierstore.workers.dev";
 // The IPAs of Atelier's releases, which redirect to where GitHub keeps them.
 const RELEASE_IPA = /^https:\/\/github\.com\/atelierstore\/atelier\/releases\/download\/[^/?#]+\/[^/?#]+\.ipa$/i;
 
@@ -149,16 +153,17 @@ async function release(request, fetchImpl) {
   const address = url.searchParams.get("url");
   const build = buildIPA(address, url.origin);
   if (!build && !isRelease(address)) return json({ error: "url isn't one of Atelier's releases or builds" }, 400);
-  const from = build ? "this site's builds" : "GitHub";
+  const who = build ? "this site's builds" : "GitHub";
   // A time limit for the answer, not for its body, which comes as fast as
   // the page takes it.
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 15_000);
   let response;
   try {
-    response = await fetchImpl(address, { headers: { "User-Agent": "Atelier" }, signal: abort.signal });
+    const from = build && url.origin !== BUILDS_ORIGIN ? address.replace(BUILDS_ORIGIN, WORKERS_DEV_ORIGIN) : address;
+    response = await fetchImpl(from, { headers: { "User-Agent": "Atelier" }, signal: abort.signal });
   } catch {
-    return json({ error: `${from} can't be reached.` }, 502);
+    return json({ error: `${who} can't be reached.` }, 502);
   } finally {
     clearTimeout(timer);
   }
@@ -166,7 +171,7 @@ async function release(request, fetchImpl) {
     response.body?.cancel().catch(() => {});
     // Builds are kept for 7 days (builds.js).
     if (build && response.status === 404) return json({ error: "this build is no longer kept here, as builds are kept for 7 days." }, 502);
-    return json({ error: `${from} answered HTTP ${response.status}.` }, 502);
+    return json({ error: `${who} answered HTTP ${response.status}.` }, 502);
   }
   const length = response.headers.get("Content-Length");
   if (Number(length) > MAX_SIZE) {
