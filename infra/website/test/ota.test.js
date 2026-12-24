@@ -480,36 +480,28 @@ test("only Atelier's releases are passed on", async () => {
 
 const BUILD_TOKEN = "0123456789abcdef0123456789abcdef";
 
-test("CI's unsigned builds are passed on too, from atelierstore.app or this site (#75)", async () => {
-  const build = `https://atelierstore.app/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`;
-  const own = `${SITE}/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`;
-  for (const [site, address, read] of [
-    // atelierstore.app reads its own as they are (index.js's fetch keeps them in the Worker).
-    ["https://atelierstore.app", build, build],
-    // A Preview reads atelierstore.app's from its workers.dev address.
-    [SITE, build, `https://atelier-website.atelierstore.workers.dev/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`],
-    [SITE, own, own],
-  ]) {
-    const asked = [];
-    const fetchImpl = async (url) => {
-      asked.push(url);
-      return new Response("IPA", { headers: { "Content-Length": "3" } });
-    };
-    const request = new Request(`${site}/ota/release?url=${encodeURIComponent(address)}`);
-    const response = await ota(request, namespace(), fetchImpl);
-    assert.equal(response.status, 200, address);
-    assert.equal(await response.text(), "IPA");
-    assert.deepEqual(asked, [read]);
-  }
-  const gone = await ota(releaseRequest(`https://atelierstore.app/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`), namespace(), async () => new Response("", { status: 404 }));
+test("this site's unsigned builds are passed on too (#75)", async () => {
+  const address = `${SITE}/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`;
+  const asked = [];
+  const fetchImpl = async (url) => {
+    asked.push(url);
+    return new Response("IPA", { headers: { "Content-Length": "3" } });
+  };
+  const response = await ota(releaseRequest(address), namespace(), fetchImpl);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "IPA");
+  assert.deepEqual(asked, [address]);
+  const gone = await ota(releaseRequest(address), namespace(), async () => new Response("", { status: 404 }));
   assert.equal(gone.status, 502);
   assert.deepEqual(await gone.json(), { error: "this build is no longer kept here, as builds are kept for 7 days." });
 });
 
-test("only CI's unsigned builds of Atelier are passed on (#75)", async () => {
+test("only this site's unsigned builds of Atelier are passed on (#75)", async () => {
   const fetchImpl = async () => assert.fail("asked for it");
   for (const address of [
-    `https://atelierstore.app/builds/${BUILD_TOKEN}/Atelier.ipa`,
+    // Another site's, atelierstore.app's on a Preview included.
+    `https://atelierstore.app/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`,
+    `${SITE}/builds/${BUILD_TOKEN}/Atelier.ipa`,
     `https://example.com/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`,
     `http://atelierstore.app/builds/${BUILD_TOKEN}/Atelier-unsigned.ipa`,
     `https://atelierstore.app/builds/${BUILD_TOKEN.toUpperCase()}/Atelier-unsigned.ipa`,

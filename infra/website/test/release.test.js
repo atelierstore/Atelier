@@ -154,18 +154,15 @@ test("gives no line for an IPA address a shell could read as something else", ()
   assert.match(installLine(newestRelease(source({ downloadURL: "https://example.com/A b.ipa" }))), /A%20b\.ipa/);
 });
 
-test("takes the address of one of CI's unsigned builds, on atelierstore.app or the page's own site (#75)", () => {
+test("takes the address of one of CI's unsigned builds on the page's own site (#75)", () => {
   const token = "0123456789abcdef0123456789abcdef";
   const build = `https://atelierstore.app/builds/${token}/Atelier-unsigned.ipa`;
   assert.equal(buildIPA(build, "https://atelierstore.app"), build);
-  assert.equal(buildIPA(build, "https://preview.example"), build);
-  const own = `https://preview.example/builds/${token}/Atelier-unsigned.ipa`;
-  assert.equal(buildIPA(own, "https://preview.example"), own);
   for (const value of [
     null,
     "",
     "not a url",
-    own.replace("preview", "other"),
+    build.replace("atelierstore.app", "other.example"),
     build.replace("Atelier-unsigned", "Atelier"),
     build.replace("https:", "http:"),
     build.replace(token, "nothex"),
@@ -174,6 +171,8 @@ test("takes the address of one of CI's unsigned builds, on atelierstore.app or t
     build.replace("/builds/", "/builds/../builds/"),
     "https://github.com/atelierstore/Atelier/releases/download/v1/Atelier.ipa",
   ]) {
-    assert.equal(buildIPA(value, "https://preview.example"), null, String(value));
+    assert.equal(buildIPA(value, "https://atelierstore.app"), null, String(value));
   }
+  // A Preview leaves atelierstore.app's alone, as it can't download them.
+  assert.equal(buildIPA(build, "https://preview.example"), null);
 });

@@ -14,7 +14,7 @@
 // downloads can't be read by other sites' pages.
 
 import { isCopyBundleID } from "../public/atelier-copy.js";
-import { BUILDS_ORIGIN, buildIPA } from "../public/release.js";
+import { buildIPA } from "../public/release.js";
 import { HEADERS, json } from "./http.js";
 import { IPAError, readInfo } from "./ipa.js";
 import { tally } from "./stats.js";
@@ -34,10 +34,6 @@ export const BUNDLE_ID = "com.atelier.app";
 export const PART_SIZE = 1 << 20;
 
 const TOKEN = /^[0-9a-f]{32}$/;
-// The site's own workers.dev address (wrangler.toml's name and workers_dev).
-// A Preview, also on workers.dev, reads atelierstore.app's builds from there,
-// as Cloudflare answers a 522 when it asks atelierstore.app.
-const WORKERS_DEV_ORIGIN = "https://atelier-website.atelierstore.workers.dev";
 // The IPAs of Atelier's releases, which redirect to where GitHub keeps them.
 const RELEASE_IPA = /^https:\/\/github\.com\/atelierstore\/atelier\/releases\/download\/[^/?#]+\/[^/?#]+\.ipa$/i;
 
@@ -56,10 +52,10 @@ const RELEASE_IPA = /^https:\/\/github\.com\/atelierstore\/atelier\/releases\/do
  *  - GET /ota/<token>/manifest.plist is the manifest iOS reads, and GET or
  *    HEAD /ota/<token>/Atelier.ipa the IPA.
  *  - GET /ota/release?url=<one of Atelier's releases' IPAs> passes that IPA
- *    on from GitHub, and ?url=<one of CI's unsigned builds> (buildIPA) that
- *    build, for trying a pull request's on the page (#75). `fetchImpl`
- *    reads them: index.js's reads the site's own builds without going
- *    out. */
+ *    on from GitHub, and ?url=<one of this site's unsigned builds>
+ *    (buildIPA) that build, for trying a pull request's on the page (#75).
+ *    `fetchImpl` reads them: index.js's reads the site's builds from their
+ *    Durable Objects. */
 export async function ota(request, apps, fetchImpl = fetch) {
   const url = new URL(request.url);
   if (url.pathname === "/ota") return upload(request, apps);
@@ -160,8 +156,7 @@ async function release(request, fetchImpl) {
   const timer = setTimeout(() => abort.abort(), 15_000);
   let response;
   try {
-    const from = build && url.origin !== BUILDS_ORIGIN ? address.replace(BUILDS_ORIGIN, WORKERS_DEV_ORIGIN) : address;
-    response = await fetchImpl(from, { headers: { "User-Agent": "Atelier" }, signal: abort.signal });
+    response = await fetchImpl(address, { headers: { "User-Agent": "Atelier" }, signal: abort.signal });
   } catch {
     return json({ error: `${who} can't be reached.` }, 502);
   } finally {
