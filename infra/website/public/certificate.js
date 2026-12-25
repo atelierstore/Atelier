@@ -379,6 +379,10 @@ const blocked = () => Boolean(state.certificate?.blocked || state.apple?.state =
 /** One of CI's builds, which ?ipa= names, signed in place of the newest
  *  release, for trying a pull request's build (#75). */
 const testBuild = buildIPA(new URLSearchParams(location.search).get("ipa"), location.origin);
+/** Whether ?ipa= asks for an IPA this page can't download, as a Preview
+ *  can't download atelierstore.app's builds: the page then offers to
+ *  choose it as a file. */
+const asksForFile = new URLSearchParams(location.search).has("ipa") && !testBuild;
 
 if (testBuild) {
   // Its version shows once it's downloaded.
@@ -478,7 +482,7 @@ function showRelease() {
     name.textContent = copy ?? "Atelier";
     meta.textContent = "The newest release can't be downloaded here right now";
   }
-  $("release-file").hidden = !(state.chosen || state.source === "missing" || state.downloadFailed);
+  $("release-file").hidden = !(state.chosen || state.source === "missing" || state.downloadFailed || asksForFile);
 
   const info = ipaInfo();
   const cannot = Boolean(info && !info.takesCertificate);
