@@ -7,7 +7,7 @@
 //   {type: "load"}                                 → nothing: zsign loads, for the checks to come
 //   {id, type: "open", p12, password}              → {id, result: {status, certificate?}}
 //   {id, type: "sign", ipa, p12, profile, password,
-//        packagedCertificate}                      → {id, result: {ipa}}
+//        packagedCertificate, copy}                → {id, result: {ipa}}
 //   anything that fails                            → {id, error: {reason, message, detail}}
 
 import { SignError, openP12, signIPA } from "./signer.js";

@@ -13,6 +13,8 @@
 // The page also downloads the release it signs through here, as GitHub's
 // downloads can't be read by other sites' pages.
 
+import { isCopyBundleID } from "../public/atelier-copy.js";
+import { buildIPA } from "../public/release.js";
 import { HEADERS, json } from "./http.js";
 import { IPAError, readInfo } from "./ipa.js";
 import { tally } from "./stats.js";
@@ -24,7 +26,9 @@ export const LIFETIME = 10 * 60 * 1000;
 export const AFTER_DOWNLOAD = 60 * 1000;
 /** The largest IPA that can be uploaded. Atelier is about 9 MB. */
 export const MAX_SIZE = 64 << 20;
-/** The only app the site keeps: it installs Atelier, not other apps. */
+/** The only app the site keeps: it installs Atelier, not other apps, and
+ *  the copies of Atelier the page signs (#75), under bundle IDs made up for
+ *  them (`isCopyBundleID`). */
 export const BUNDLE_ID = "com.atelier.app";
 /** An IPA is kept in parts, as a Durable Object keeps values of up to 2 MB. */
 export const PART_SIZE = 1 << 20;
@@ -48,7 +52,10 @@ const RELEASE_IPA = /^https:\/\/github\.com\/atelierstore\/atelier\/releases\/do
  *  - GET /ota/<token>/manifest.plist is the manifest iOS reads, and GET or
  *    HEAD /ota/<token>/Atelier.ipa the IPA.
  *  - GET /ota/release?url=<one of Atelier's releases' IPAs> passes that IPA
- *    on from GitHub. `fetchImpl` is for tests. */
+ *    on from GitHub, and ?url=<one of this site's unsigned builds>
+ *    (buildIPA) that build, for trying a pull request's on the page (#75).
+ *    `fetchImpl` reads them: index.js's reads the site's builds from their
+ *    Durable Objects. */
 export async function ota(request, apps, fetchImpl = fetch) {
   const url = new URL(request.url);
   if (url.pathname === "/ota") return upload(request, apps);
@@ -138,23 +145,28 @@ export function newToken() {
 
 async function release(request, fetchImpl) {
   if (request.method !== "GET") return notAllowed("GET");
-  const address = new URL(request.url).searchParams.get("url");
-  if (!isRelease(address)) return json({ error: "url isn't one of Atelier's releases" }, 400);
-  // A time limit for GitHub's answer, not for its body, which comes as fast
-  // as the page takes it.
+  const url = new URL(request.url);
+  const address = url.searchParams.get("url");
+  const build = buildIPA(address, url.origin);
+  if (!build && !isRelease(address)) return json({ error: "url isn't one of Atelier's releases or builds" }, 400);
+  const who = build ? "this site's builds" : "GitHub";
+  // A time limit for the answer, not for its body, which comes as fast as
+  // the page takes it.
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 15_000);
   let response;
   try {
     response = await fetchImpl(address, { headers: { "User-Agent": "Atelier" }, signal: abort.signal });
   } catch {
-    return json({ error: "GitHub can't be reached." }, 502);
+    return json({ error: `${who} can't be reached.` }, 502);
   } finally {
     clearTimeout(timer);
   }
   if (!response.ok) {
     response.body?.cancel().catch(() => {});
-    return json({ error: `GitHub answered HTTP ${response.status}.` }, 502);
+    // Builds are kept for 7 days (builds.js).
+    if (build && response.status === 404) return json({ error: "this build is no longer kept here, as builds are kept for 7 days." }, 502);
+    return json({ error: `${who} answered HTTP ${response.status}.` }, 502);
   }
   const length = response.headers.get("Content-Length");
   if (Number(length) > MAX_SIZE) {
@@ -166,7 +178,7 @@ async function release(request, fetchImpl) {
       "Content-Type": "application/octet-stream",
       ...(length ? { "Content-Length": length } : {}),
       ...HEADERS,
-      // A release's files don't change.
+      // A release's files don't change, nor do a build's.
       "Cache-Control": "public, max-age=3600",
     },
   });
@@ -361,7 +373,7 @@ export class SignedApp {
       if (error instanceof IPAError) return json({ error: `The IPA can't be read: ${error.message}.` }, 422);
       throw error;
     }
-    if (info.bundleID !== BUNDLE_ID) {
+    if (info.bundleID !== BUNDLE_ID && !isCopyBundleID(info.bundleID)) {
       await this.storage.deleteAll();
       return json({ error: "This site only installs Atelier." }, 422);
     }

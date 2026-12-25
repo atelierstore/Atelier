@@ -29,6 +29,26 @@ export function newestRelease(source) {
   };
 }
 
+const BUILD_PATH = /^\/builds\/[0-9a-f]{32}\/Atelier-unsigned\.ipa$/;
+
+/** `value` if it's the address of one of CI's unsigned builds of Atelier on
+ *  `origin`, the site's own (src/builds.js), else null. The certificate
+ *  page signs it in place of the newest release when its address has
+ *  ?ipa=, for trying a pull request's build (#75). Only atelierstore.app
+ *  keeps CI's builds, and a Preview can't reach them there, as Cloudflare
+ *  answers its requests to atelierstore.app with a 522. */
+export function buildIPA(value, origin) {
+  if (typeof value !== "string" || value.length > 512) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.href !== value || url.origin !== origin) return null;
+  return BUILD_PATH.test(url.pathname) && !url.search && !url.hash ? value : null;
+}
+
 /** Where rootshell downloads atelier-install from: its newest release. */
 const INSTALLER = "https://github.com/atelierstore/atelier-install/releases/latest/download/atelier-install.wasm";
 

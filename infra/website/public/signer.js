@@ -7,6 +7,7 @@
 // wasm/build.sh from the fork and commit Atelier signs with. Nothing here
 // touches a page; the page runs it in signing-worker.js.
 
+import { COPY_MARKER_KEY, copyMarker, renameInfo, setSwitchBack } from "./atelier-copy.js";
 import { hasCMSSignature, inspect } from "./macho.js";
 import { PACKAGED_CERTIFICATE, takesCertificate } from "./packaged.js";
 import { PlistError, isDictionary, parsePlist, writePlist } from "./plist.js";
@@ -114,8 +115,9 @@ export function openP12(zsign, p12, password) {
  *  bytes of AtelierCertificate.plist, or null) inside: the signed IPA's
  *  bytes. zsign signs with the profile's entitlements, which is what
  *  Atelier's fitting (#7) comes to for its release, whose binaries are
- *  unsigned and ask for none. Throws a SignError. */
-export async function signIPA(zsign, { ipa, p12, profile, password, packagedCertificate = null }) {
+ *  unsigned and ask for none. With `copy`, {bundleID, name}, it's a copy
+ *  of Atelier (#75), under that bundle ID and name. Throws a SignError. */
+export async function signIPA(zsign, { ipa, p12, profile, password, packagedCertificate = null, copy = null }) {
   const { FS } = zsign;
   remove(FS, JOB);
   FS.mkdir(JOB);
@@ -123,6 +125,7 @@ export async function signIPA(zsign, { ipa, p12, profile, password, packagedCert
     const modes = await unpack(FS, bytesFile(ipa));
     const app = findApp(FS);
     prepare(FS, app);
+    if (copy) makeCopy(FS, app, copy);
     setPackagedCertificate(FS, app, packagedCertificate);
     checkBinaries(FS, app);
 
@@ -226,6 +229,56 @@ function removeSupportedDevices(FS, path) {
   if (!isDictionary(info) || !("UISupportedDevices" in info)) return;
   delete info.UISupportedDevices;
   FS.writeFile(path, writePlist(info));
+}
+
+/** Makes the app a copy of Atelier (#75), as Atelier signs a copy of
+ *  itself under a bundle ID of the user's choosing (IPASigner, #113): the
+ *  app and its extensions renamed under `bundleID`, its own way back from
+ *  LocalDevVPN, `name` on the Home Screen, in each language it has one
+ *  in too, and its Info.plist saying it's a copy. */
+function makeCopy(FS, app, { bundleID, name }) {
+  const path = `${app}/Info.plist`;
+  const info = readInfo(FS, path);
+  const from = info.CFBundleIdentifier;
+  renameInfo(info, from, bundleID);
+  setSwitchBack(info, bundleID);
+  info.CFBundleDisplayName = name;
+  info[COPY_MARKER_KEY] = copyMarker(bundleID);
+  FS.writeFile(path, writePlist(info));
+  // Its extensions, and any app inside it, such as a Watch app.
+  for (const bundle of walk(FS, app).filter((one) => /\.(app|appex)$/.test(one)).sort()) {
+    const nested = `${bundle}/Info.plist`;
+    if (!exists(FS, nested)) continue;
+    const plist = readInfo(FS, nested);
+    if (renameInfo(plist, from, bundleID)) FS.writeFile(nested, writePlist(plist));
+  }
+  for (const folder of list(FS, app).filter((one) => one.endsWith(".lproj"))) {
+    const strings = `${app}/${folder}/InfoPlist.strings`;
+    if (!exists(FS, strings)) continue;
+    let values;
+    try {
+      values = parsePlist(FS.readFile(strings), "InfoPlist.strings");
+    } catch {
+      // Text strings, which this page can't read: that language keeps
+      // Atelier's name.
+      continue;
+    }
+    if (!isDictionary(values)) continue;
+    values.CFBundleDisplayName = name;
+    FS.writeFile(strings, writePlist(values));
+  }
+}
+
+/** A bundle's Info.plist, which signing changes. */
+function readInfo(FS, path) {
+  let info;
+  try {
+    info = parsePlist(FS.readFile(path), "Info.plist");
+  } catch (error) {
+    throw fail.damaged(error instanceof PlistError ? error.message : `${path.slice(PAYLOAD.length + 1)} can't be read`);
+  }
+  if (!isDictionary(info)) throw fail.damaged("its Info.plist isn't a dictionary");
+  return info;
 }
 
 /** Puts the certificate Atelier imports on its first launch next to its

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { formatDate, installLine, newestRelease, shortHash } from "../public/release.js";
+import { buildIPA, formatDate, installLine, newestRelease, shortHash } from "../public/release.js";
 
 const SHA256 = "0fa41806dc1998446826a9229eb73309f8cc360b4976728b6e8520ed5a09ae5b";
 
@@ -152,4 +152,27 @@ test("gives no line for an IPA address a shell could read as something else", ()
   }
   // URL() encodes a space, which the line then carries as %20.
   assert.match(installLine(newestRelease(source({ downloadURL: "https://example.com/A b.ipa" }))), /A%20b\.ipa/);
+});
+
+test("takes the address of one of CI's unsigned builds on the page's own site (#75)", () => {
+  const token = "0123456789abcdef0123456789abcdef";
+  const build = `https://atelierstore.app/builds/${token}/Atelier-unsigned.ipa`;
+  assert.equal(buildIPA(build, "https://atelierstore.app"), build);
+  for (const value of [
+    null,
+    "",
+    "not a url",
+    build.replace("atelierstore.app", "other.example"),
+    build.replace("Atelier-unsigned", "Atelier"),
+    build.replace("https:", "http:"),
+    build.replace(token, "nothex"),
+    `${build}?x=1`,
+    `${build}#x`,
+    build.replace("/builds/", "/builds/../builds/"),
+    "https://github.com/atelierstore/Atelier/releases/download/v1/Atelier.ipa",
+  ]) {
+    assert.equal(buildIPA(value, "https://atelierstore.app"), null, String(value));
+  }
+  // A Preview leaves atelierstore.app's alone, as it can't download them.
+  assert.equal(buildIPA(build, "https://preview.example"), null);
 });

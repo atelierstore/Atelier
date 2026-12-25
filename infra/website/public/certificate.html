@@ -139,6 +139,20 @@
               </label>
               <input class="switch" id="include-certificate" type="checkbox" role="switch" checked>
             </div>
+            <!-- A copy of Atelier next to the one on the iPhone (#75), for an
+                 Atelier iOS won't install over: the copy re-signs it from its
+                 Library, keeping its data. -->
+            <div class="toggle">
+              <label for="install-copy">
+                <strong>Install as a Copy</strong>
+                <span>If Atelier is already on your iPhone and iOS installs nothing, its certificate is for another App ID. This installs Atelier Copy next to it, which re-signs your Atelier and keeps its data.</span>
+              </label>
+              <input class="switch" id="install-copy" type="checkbox" role="switch">
+            </div>
+            <div class="field" id="copy-name-field" hidden>
+              <label for="copy-name">Name on the Home Screen</label>
+              <input id="copy-name" type="text" value="Atelier Copy" maxlength="40" autocomplete="off" autocapitalize="words" spellcheck="false" placeholder="Atelier Copy">
+            </div>
 
             <div class="go" id="start">
               <button class="btn btn-primary" type="button" id="sign-install" disabled>Sign and Install</button>
@@ -146,7 +160,7 @@
             <div class="go" id="progress" hidden>
               <div class="bar">
                 <img src="/img/icon.png" alt="" width="42" height="42">
-                <span class="bar-text"><strong>Atelier</strong><span id="progress-text" aria-live="polite"></span></span>
+                <span class="bar-text"><strong class="bar-name">Atelier</strong><span id="progress-text" aria-live="polite"></span></span>
                 <svg class="ring" id="progress-ring" viewBox="0 0 28 28" aria-hidden="true"><circle class="track" cx="14" cy="14" r="11"/><circle class="fill" id="progress-fill" cx="14" cy="14" r="11" pathLength="100" stroke-dasharray="26 100"/></svg>
               </div>
               <div id="install-again" hidden>
@@ -173,7 +187,7 @@
               </div>
               <div class="bar" id="code-bar">
                 <img src="/img/icon.png" alt="" width="42" height="42">
-                <span class="bar-text"><strong>Atelier</strong><span id="code-text" aria-live="polite">Waiting for your iPhone</span></span>
+                <span class="bar-text"><strong class="bar-name">Atelier</strong><span id="code-text" aria-live="polite">Waiting for your iPhone</span></span>
                 <svg class="ring spin" viewBox="0 0 28 28" aria-hidden="true"><circle class="track" cx="14" cy="14" r="11"/><circle class="fill" cx="14" cy="14" r="11" pathLength="100" stroke-dasharray="26 100"/></svg>
               </div>
               <button class="btn btn-primary" type="button" id="new-code" hidden>Show a New Code</button>
@@ -182,10 +196,11 @@
             <div class="go" id="done" hidden>
               <div class="bar">
                 <img src="/img/icon.png" alt="" width="42" height="42">
-                <span class="bar-text"><strong>Atelier</strong><span id="done-text">Downloaded by iOS</span></span>
+                <span class="bar-text"><strong class="bar-name">Atelier</strong><span id="done-text">Downloaded by iOS</span></span>
                 <svg class="ring" viewBox="0 0 28 28" aria-hidden="true"><circle class="done" cx="14" cy="14" r="12"/><path d="M8.6 14.4l3.4 3.3 7.4-7.4" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </div>
-              <p class="go-note" id="done-note">iOS installs it now, and it shows up on your Home Screen. This site deletes its copy within a minute. If iOS says it can't install Atelier, check with your signing service that your certificate is for this iPhone.</p>
+              <p class="go-note" id="done-note">iOS installs it now, and it shows up on your Home Screen. This site deletes its copy within a minute.</p>
+              <p class="go-note" id="done-hint"><strong>Nothing changed on your Home Screen?</strong> Atelier is already there with a certificate for another App ID, and iOS won't replace it. Turn on Install as a Copy above, then sign again.</p>
             </div>
             <div id="failed" hidden>
               <p class="problem-text" role="alert"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.4v.1"/></svg><span id="failed-text"></span></p>
@@ -197,7 +212,7 @@
         <li class="later" id="step-open">
           <span class="n" aria-hidden="true">3</span>
           <div>
-            <h3>Open Atelier</h3>
+            <h3 id="open-title">Open Atelier</h3>
             <p id="open-text">Open it from your Home Screen. Your certificate is already in it, so Get Ready shows it done, and you can add your sources.</p>
             <div class="callout" id="open-note" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.2"/><path d="M12 7.7v.1"/></svg>

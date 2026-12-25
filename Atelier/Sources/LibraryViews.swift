@@ -48,6 +48,9 @@ struct LibraryItem: Identifiable {
 	/// Atelier itself (#24): it updates from its built-in source only, and
 	/// can't be deleted, opened or installed as an older version from here.
 	let isOwn: Bool
+	/// Atelier itself, in a copy of it (#75): another app to the copy,
+	/// which re-signs it, so it's in Re-sign until the copy did.
+	let isOriginal: Bool
 	/// Atelier itself, installed with a free Apple ID that isn't signed in
 	/// here (#152): until it is, nothing renews Atelier's own profile, so
 	/// its row is in Renew with Sign In.
@@ -96,6 +99,7 @@ struct LibraryItem: Identifiable {
 	init(_ install: InstallRecord, catalog: Catalog, certificates: CertificatesModel, installer: InstallModel, showing shown: Catalog.Offer? = nil) {
 		self.install = install
 		isOwn = SelfUpdate.shared.isOwn(install)
+		isOriginal = SelfUpdate.shared.isOriginal(install.bundleID)
 		needsAppleID = isOwn ? SelfUpdate.shared.needsAppleID(in: certificates).map { OwnSignIn(expires: $0.expires, hasOthers: $0.hasOthers) } : nil
 		ownIconURL = isOwn ? SelfUpdate.shared.iconURL : nil
 		presence = InstallModel.presence(of: install)
@@ -155,6 +159,8 @@ struct LibraryItem: Identifiable {
 	/// installs, from anywhere, go by its built-in source (#24).
 	var appKey: InstallModel.AppKey {
 		if isOwn { return InstallModel.AppKey(bundleID: SelfUpdate.sourceBundleID, sourceURL: SelfUpdate.sourceURL) }
+		// Apart from the copy's own (#75).
+		if isOriginal { return SelfUpdate.originalAppKey }
 		return InstallModel.AppKey(bundleID: install.sourceBundleID, sourceURL: listing?.source.url)
 	}
 
@@ -162,7 +168,7 @@ struct LibraryItem: Identifiable {
 	/// can run, for Install Older Version (#78). None for Atelier, as an
 	/// older build may not read the data a newer one saved (#24).
 	var olderVersions: [AppVersion] {
-		guard !isOwn, let listing, presence != .deleted else { return [] }
+		guard !isOwn, !isOriginal, let listing, presence != .deleted else { return [] }
 		return UpdateCheck.olderVersions(than: release, in: listing.app)
 	}
 
@@ -246,8 +252,11 @@ struct LibraryItem: Identifiable {
 
 	/// Its certificate was revoked, has expired or runs out within 14 days,
 	/// so it's in the Library's Re-sign section while it's on this iPhone
-	/// (#20).
-	var needsResign: Bool { presence != .deleted && disabled == nil && attention != nil }
+	/// (#20). Atelier itself in a copy of it too, until the copy signed it
+	/// (#75).
+	var needsResign: Bool {
+		presence != .deleted && disabled == nil && (attention != nil || (isOriginal && install.certificateID == nil))
+	}
 
 	/// Installed with an Apple ID whose certificate Apple revoked or that
 	/// ended: Re-sign gets that Apple ID a new certificate, then signs it
@@ -957,10 +966,53 @@ struct ResignFooter: View {
 	let reinstalling: Int
 	/// The certificate re-signing uses; nil when there's none to use.
 	let target: StoredCertificate?
+	/// Atelier itself, in a copy of it, once the copy re-signed it (#75),
+	/// and what became of its data.
+	var resignedOriginal: (item: LibraryItem, data: OriginalData)?
 	@State private var routeA = RouteASetup.shared
 
+	/// What became of the data of Atelier itself, re-signed in a copy (#75).
+	enum OriginalData {
+		case kept
+		/// Copied aside, and not put back yet.
+		case waits
+		/// Re-signed without it, as asked once it couldn't be copied.
+		case dropped
+	}
+
 	var body: some View {
-		Text([cause, effect, newCertificateEffect].compactMap { $0 }.joined(separator: " "))
+		Text(originalText ?? [cause, effect, newCertificateEffect].compactMap { $0 }.joined(separator: " "))
+	}
+
+	/// In a copy of Atelier, when Atelier itself is the section's only app
+	/// (#75): why it's there and what Re-sign does, then once it's
+	/// re-signed, what's next. "Atelier Copy" is the copy's name.
+	private var originalText: String? {
+		guard items.count == 1, let item = items.first, item.isOriginal else { return nil }
+		let name = item.install.name
+		let copy = SelfUpdate.shared.name
+		if let resigned = resignedOriginal {
+			let with = resigned.item.certificateName.map { ", signed with \($0)" } ?? ""
+			switch resigned.data {
+			case .kept: return "\(name) is back with its data\(with). Open it once, then you can delete \(copy)."
+			case .waits: return "\(name) is back\(with), but its data isn't yet. Put Back puts it back. Then open it once, and you can delete \(copy)."
+			case .dropped: return "\(name) is back\(with), without its data. Open it once, then you can delete \(copy)."
+			}
+		}
+		guard let target else {
+			return "Your \(name) was installed with a certificate \(copy) doesn't have. Import one, and Re-sign signs it again with it."
+		}
+		guard !resignable.isEmpty else {
+			return "Your \(name) was installed with another certificate, so \(copy) can't install over it."
+		}
+		guard reinstalling > 0 else {
+			return "Your \(name) was installed with a certificate \(copy) doesn't have. Re-sign signs it again with \(target.displayName) and installs it over the old one. It keeps its data."
+		}
+		let cause = "Your \(name) was installed with another certificate, so \(copy) can't install over it."
+		guard routeA.isPaired else {
+			return "\(cause) Set up Direct installs again, and Re-sign signs it again with \(target.displayName), keeping its data."
+		}
+		return "\(cause) Re-sign signs it again with \(target.displayName). It's deleted and installed again, and keeps its data."
 	}
 
 	/// Those signed with a certificate, which Re-sign signs again with
@@ -2461,10 +2513,15 @@ struct ResignConfirmationAlert: ViewModifier {
 			return Self.message(for: failure, name: names)
 		}
 		if routeA.isPaired {
+			// A copy of Atelier by its own name (#113).
+			let atelier = SelfUpdate.shared.name
+			if one, losing[0].isOriginal {
+				return Self.originalMessage(for: losing[0], target: confirmation.target, by: atelier)
+			}
 			// Every app keeps its data, so the others aren't named (#96).
 			return one
-				? "To re-sign it with \(target), Atelier deletes \(names) and installs it again. It keeps its data, though you may need to sign in again."
-				: "To re-sign them with \(target), Atelier deletes \(names) and installs them again. They keep their data, though you may need to sign in again."
+				? "To re-sign it with \(target), \(atelier) deletes \(names) and installs it again. It keeps its data, though you may need to sign in again."
+				: "To re-sign them with \(target), \(atelier) deletes \(names) and installs them again. They keep their data, though you may need to sign in again."
 		}
 		var text = one
 			? "To re-sign it with \(target), \(names) has to be deleted and installed again."
@@ -2482,6 +2539,17 @@ struct ResignConfirmationAlert: ViewModifier {
 		case let count: text += " The other \(count) apps keep their data."
 		}
 		return text
+	}
+
+	/// Atelier itself, re-signed in a copy of it, `copy` (#75): what comes
+	/// back with its data, and with a certificate from another team, what
+	/// doesn't, as the Keychain keeps its items by team.
+	private static func originalMessage(for item: LibraryItem, target: StoredCertificate, by copy: String) -> String {
+		let name = item.install.name
+		let certificate = target.displayName
+		let text = "To re-sign it with \(certificate), \(copy) deletes \(name) and installs it again. It keeps its sources, Library and settings."
+		guard let team = item.install.teamID, team != target.profile.teamID else { return text }
+		return "\(text) \(certificate) is from another account, so \(name)'s saved passwords and sign-ins don't come back, and you may need to sign in again."
 	}
 
 	/// Why the app's data couldn't be copied last time, and what's left.
