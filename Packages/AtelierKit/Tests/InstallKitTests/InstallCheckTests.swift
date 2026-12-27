@@ -78,8 +78,9 @@ final class InstallCheckTests: XCTestCase {
 		let line = try XCTUnwrap(text.split(separator: "\n").first { $0.contains("LSApplicationQueriesSchemes:") })
 		let list = try XCTUnwrap(line.split(separator: "[").last?.split(separator: "]").first)
 		let declared = list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-		// Plus localdevvpn, which direct installs ask about (#9).
-		XCTAssertEqual(declared.filter { $0 != "localdevvpn" }, InstallCheck.schemes)
+		// Plus localdevvpn and clashmi, which direct installs' setup asks
+		// about (#9, #72).
+		XCTAssertEqual(declared.filter { !["localdevvpn", "clashmi"].contains($0) }, InstallCheck.schemes)
 		XCTAssertLessThanOrEqual(declared.count, 25)
 	}
 }

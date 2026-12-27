@@ -247,6 +247,12 @@ final class RemotePairingPortTests: XCTestCase {
 		XCTAssertEqual(LoopbackVPN.title, "LocalDevVPN")
 	}
 
+	func testClashMiAddsAteliersProfileByItsLink() {
+		XCTAssertEqual(LoopbackVPN.clashMiAddProfile.absoluteString,
+		               "clashmi://install-config?url=https%3A%2F%2Fatelierstore.app%2Floopback.yaml&name=Atelier")
+		XCTAssertEqual(LoopbackVPN.clashMiAppStore.absoluteString, "https://apps.apple.com/app/id6744321968")
+	}
+
 	func testOnlyAVPNThatIsNotLocalDevVPNIsAnother() {
 		let wifi = RouteANetwork.Interface(name: "en0", address: "192.168.1.20")
 		let localDevVPN = RouteANetwork.Interface(name: "utun4", address: "10.7.1.1")

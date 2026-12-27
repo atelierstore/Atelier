@@ -382,13 +382,27 @@ struct InstallSetupView: View {
 
 	// MARK: Step 2
 
-	/// With LocalDevVPN, Connect opens it, and it switches back. Any other
-	/// loopback VPN the user turns on in its own app, and Check Again looks
-	/// (the mockup of 27 Dec 2026, #72). The card that sent people to
-	/// LocalDevVPN's App Store page, gone since 10 Dec, went with it.
+	/// With LocalDevVPN, Connect opens it, and it switches back. Without
+	/// it, the card offers Clash Mi: Get Clash Mi, then Add Loopback
+	/// Profile, which opens Clash Mi's Add Profile screen with Atelier's
+	/// profile, as the Get LocalDevVPN card did before LocalDevVPN left the
+	/// App Store on 10 Dec. Any other loopback VPN the user turns on in its
+	/// own app, and Check Again looks (the mockups of 27 Dec 2026, #72).
 	@ViewBuilder
 	private var vpnCard: some View {
-		if setup.network?.isNotALoopback == true {
+		if setup.network?.isNotALoopback == true, setup.hasClashMi {
+			// Most likely Clash Mi on another profile.
+			cardTop("Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not a loopback")
+			cardText("Switch to the loopback profile", "The VPN that's connected doesn't hand Atelier's connection back to this \(ThisDevice.name). In Clash Mi, choose the Atelier profile and connect it, then come back here.")
+			ProgressView(value: 0)
+				.tint(.orange)
+			cardButtons {
+				Button("Add Loopback Profile") { setup.addClashMiProfile() }
+					.buttonStyle(CardButtonStyle(fill: .orange))
+				tryAgainButton(fill: CardButtonStyle.grey, title: "Check Again")
+			}
+			checkedAt
+		} else if setup.network?.isNotALoopback == true {
 			cardTop("Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not a loopback")
 			cardText("Switch to your loopback VPN", "The VPN that's connected doesn't hand Atelier's connection back to this \(ThisDevice.name). Connect your loopback VPN instead, or in Clash Mi pick the loopback profile, then come back here.")
 			ProgressView(value: 0)
@@ -401,15 +415,37 @@ struct InstallSetupView: View {
 			ProgressView(value: 0)
 				.tint(.orange)
 			checkAgain(fill: .orange)
-		} else if !setup.namesLocalDevVPN {
-			cardTop("Connect your loopback VPN", symbol: "shield", tint: .blue)
-			cardText("Turn on your loopback VPN", "then come back here")
-			Text("A loopback VPN hands Atelier's connections back to this \(ThisDevice.name), so Atelier can reach iOS's install service without sending anything off it. LocalDevVPN is one, and so is Clash Mi with a loopback profile.")
+		} else if !setup.namesLocalDevVPN, !setup.hasClashMi {
+			// The screen checks again when Atelier comes back, so someone
+			// who turns on another loopback VPN needs no button here.
+			cardTop("Connect a loopback VPN", symbol: "shield", tint: .blue, status: "Step 1 of 2")
+			cardText("Get Clash Mi from the App Store", "then come back here and tap Add Loopback Profile")
+			Text("Clash Mi is free, and Atelier's profile makes it a loopback VPN. Already have one, such as LocalDevVPN? Turn it on and come back here. Had LocalDevVPN before? It's in your App Store purchases.")
 				.font(.footnote)
 				.foregroundStyle(.secondary)
-			ProgressView(value: 0)
+			ProgressView(value: 1, total: 2)
 				.tint(.blue)
-			checkAgain(fill: .blue)
+			cardButtons {
+				Button("Get Clash Mi") { setup.getClashMi() }
+					.buttonStyle(CardButtonStyle(fill: .blue))
+				Button("Add Loopback Profile") {}
+					.buttonStyle(CardButtonStyle(fill: CardButtonStyle.grey))
+					.disabled(true)
+			}
+		} else if !setup.namesLocalDevVPN {
+			cardTop("Connect a loopback VPN", symbol: "shield", tint: .blue, status: "Step 2 of 2")
+			cardText("Tap Add Loopback Profile", "In Clash Mi, tap Add, choose the Atelier profile and connect it, then come back here.")
+			Text("Using LocalDevVPN or another loopback VPN instead? Turn it on, then come back here.")
+				.font(.footnote)
+				.foregroundStyle(.secondary)
+			ProgressView(value: 2, total: 2)
+				.tint(.blue)
+			cardButtons {
+				Button("Add Loopback Profile") { setup.addClashMiProfile() }
+					.buttonStyle(CardButtonStyle(fill: .blue))
+				tryAgainButton(fill: CardButtonStyle.grey, title: "Check Again")
+			}
+			checkedAt
 		} else if needsAttention(.vpn) {
 			cardTop("LocalDevVPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected")
 			Text("LocalDevVPN isn't connected, so Atelier can't reach iOS's install service. Until it is, Atelier can still install apps, but can't install updates on its own.")
@@ -558,6 +594,16 @@ struct InstallSetupView: View {
 	/// connect: the screen also checks by itself when Atelier comes back
 	/// and when the network changes.
 	@ViewBuilder
+	/// A card's two buttons side by side, or one above the other when the
+	/// text is too large for both on a line, so neither title is cut off,
+	/// as "Add Loopback Profile" would be at the largest sizes.
+	private func cardButtons<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+		ViewThatFits(in: .horizontal) {
+			HStack(spacing: 10, content: content)
+			VStack(spacing: 10, content: content)
+		}
+	}
+
 	private func checkAgain(fill: Color) -> some View {
 		tryAgainButton(fill: fill, title: "Check Again")
 		checkedAt
@@ -634,6 +680,10 @@ struct InstallSetupView: View {
 		switch current {
 		case .pair:
 			return nil
+		case .vpn where setup.network?.isNotALoopback == true && setup.hasClashMi:
+			return .init(title: "Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not a loopback",
+			             headline: "Switch to the loopback profile", detail: "In Clash Mi, choose the Atelier profile, then come back to Atelier",
+			             progress: 0, compact: "!")
 		case .vpn where setup.network?.isNotALoopback == true:
 			return .init(title: "Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not a loopback",
 			             headline: "Switch to your loopback VPN", detail: "then come back to Atelier",
@@ -642,10 +692,14 @@ struct InstallSetupView: View {
 			return .init(title: "Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected",
 			             headline: "Your loopback VPN isn't connected", detail: "Turn it on, then come back to Atelier",
 			             progress: 0, compact: "Off")
+		case .vpn where !setup.namesLocalDevVPN && !setup.hasClashMi:
+			return .init(title: "Loopback VPN", symbol: "shield", tint: .blue, status: "Step 1 of 2",
+			             headline: "Get Clash Mi from the App Store", detail: "then come back to Atelier",
+			             progress: 0.5, compact: "1/2")
 		case .vpn where !setup.namesLocalDevVPN:
-			return .init(title: "Loopback VPN", symbol: "shield", tint: .blue, status: "Not connected",
-			             headline: "Turn on your loopback VPN", detail: "then come back to Atelier",
-			             progress: 0, compact: "Off")
+			return .init(title: "Loopback VPN", symbol: "shield", tint: .blue, status: "Step 2 of 2",
+			             headline: "Tap Add Loopback Profile", detail: "In Clash Mi, tap Add, choose it and connect, then come back to Atelier",
+			             progress: 1, compact: "2/2")
 		case .vpn where needsAttention(.vpn):
 			return .init(title: "LocalDevVPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected",
 			             headline: "LocalDevVPN isn't connected", detail: "Come back to Atelier and tap Connect",
@@ -766,11 +820,11 @@ enum InstallSetup {
 	}
 
 	/// Under Settings › Installs and Get Ready's setup card: what it takes.
-	/// #74 may say where to get a loopback VPN.
+	/// Without LocalDevVPN, the setup offers Clash Mi (#72).
 	static var needs: String {
 		LoopbackVPN.isLocalDevVPN
 			? "A few minutes, once. It needs LocalDevVPN, a free App Store app, and works on Wi-Fi."
-			: "A few minutes, once. It needs a loopback VPN, such as LocalDevVPN or Clash Mi, and works on Wi-Fi."
+			: "A few minutes, once. It needs a loopback VPN, such as Clash Mi, free on the App Store, and works on Wi-Fi."
 	}
 
 	/// Once set up, while a step doesn't pass, such as the loopback VPN

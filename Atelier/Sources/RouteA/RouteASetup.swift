@@ -55,6 +55,10 @@ final class RouteASetup {
 	/// switches back by itself; any other loopback VPN the user connects
 	/// (#72).
 	private(set) var hasLocalDevVPN = false
+	/// Whether Clash Mi is installed, as `hasLocalDevVPN` is read: then the
+	/// setup offers to add Atelier's loopback profile to it, rather than
+	/// to get it (the mockup of 27 Dec 2026).
+	private(set) var hasClashMi = false
 	/// Whether Atelier's text names LocalDevVPN (`LoopbackVPN`): it's
 	/// installed, and no other VPN is connected instead. Kept here too, so
 	/// the screens that read it follow it.
@@ -90,6 +94,7 @@ final class RouteASetup {
 		// opening. Until then it read false, so no install got the
 		// system's bar or kept its secrets for a locked iPhone (#72).
 		hasLocalDevVPN = Self.localDevVPNInstalled
+		hasClashMi = Self.clashMiInstalled
 		nameLoopbackVPN()
 		PhonePairing.shared.onPaired = { [weak self] in self?.pairingChanged() }
 	}
@@ -108,6 +113,7 @@ final class RouteASetup {
 	func refresh(lookingFor seconds: TimeInterval = 3) async {
 		pairingChanged()
 		hasLocalDevVPN = Self.localDevVPNInstalled
+		hasClashMi = Self.clashMiInstalled
 		network = await Self.networkStatus(lookingFor: seconds)
 		notePassedCheck()
 		if isPaired, network == .ready,
@@ -150,10 +156,12 @@ final class RouteASetup {
 		pairingSavedAt = store.flatMap { $0.exists ? $0.savedAt ?? .now : nil }
 	}
 
-	/// Checks again whether LocalDevVPN is installed, as when Atelier comes
-	/// to the front: it may have been installed or deleted meanwhile.
-	func checkLocalDevVPN() {
+	/// Checks again whether LocalDevVPN and Clash Mi are installed, as when
+	/// Atelier comes to the front: either may have been installed or
+	/// deleted meanwhile.
+	func checkVPNApps() {
 		hasLocalDevVPN = Self.localDevVPNInstalled
+		hasClashMi = Self.clashMiInstalled
 		nameLoopbackVPN()
 	}
 
@@ -169,6 +177,11 @@ final class RouteASetup {
 
 	private static var localDevVPNInstalled: Bool {
 		vpnURL.map { UIApplication.shared.canOpenURL($0) } ?? false
+	}
+
+	/// Needs `clashmi` in LSApplicationQueriesSchemes, as `localdevvpn` is.
+	private static var clashMiInstalled: Bool {
+		clashMiURL.map { UIApplication.shared.canOpenURL($0) } ?? false
 	}
 
 	// MARK: The pairing file
@@ -318,6 +331,22 @@ final class RouteASetup {
 	func openLocalDevVPNApp() {
 		guard let url = Self.vpnURL else { return }
 		UIApplication.shared.open(url)
+	}
+
+	// MARK: Clash Mi
+
+	private static let clashMiURL = URL(string: "clashmi://")
+
+	/// Opens Clash Mi's App Store page.
+	func getClashMi() {
+		UIApplication.shared.open(LoopbackVPN.clashMiAppStore)
+	}
+
+	/// Opens Clash Mi's Add Profile screen with Atelier's loopback profile
+	/// filled in. Clash Mi doesn't switch back; the screen checks again
+	/// when Atelier comes to the front.
+	func addClashMiProfile() {
+		UIApplication.shared.open(LoopbackVPN.clashMiAddProfile)
 	}
 
 	/// Opens Atelier's own page in Settings, which has its Local Network
