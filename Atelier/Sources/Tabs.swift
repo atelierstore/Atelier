@@ -46,6 +46,9 @@ struct LibraryView: View {
 	/// copied (#96), by bundle ID: Atelier itself, in a copy, says so once
 	/// it's back (#75).
 	@State private var resignedWithoutData: Set<String> = []
+	/// When a copy of Atelier last looked for Atelier itself on the
+	/// iPhone, as the Library opened (#75).
+	@State private var lookedForOriginal: Date?
 	/// Re-signing that would delete apps first, waiting to be confirmed.
 	@State private var confirmingResign: ResignConfirmation?
 	/// The app whose kept data Put Back asks about first (#96).
@@ -83,10 +86,13 @@ struct LibraryView: View {
 				}
 				.onAppear { installer.refreshKeptData() }
 				// In a copy of Atelier, Atelier itself shows once Direct installs
-				// find it (#75): looked for whenever the Library opens, without
+				// find it (#75): looked for when the Library opens, without
 				// connecting LocalDevVPN, as a pull down does.
 				.task(id: routeA.isSetUp) {
 					guard routeA.isSetUp, SelfUpdate.shared.isCopy, !installer.isRunning else { return }
+					// Once a minute at most, as the tab opens often.
+					if let last = lookedForOriginal, Date.now.timeIntervalSince(last) < 60 { return }
+					lookedForOriginal = .now
 					_ = await installer.scanDevice(into: context, startingVPN: false)
 				}
 				// With the setup finished, pulling down checks which apps are

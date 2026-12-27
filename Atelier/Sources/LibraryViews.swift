@@ -728,7 +728,7 @@ struct LibraryRow: View {
 							.foregroundStyle(.statusOrange)
 					} else if justUpdated, case .daysLeft = item.status {
 						JustDoneLabel("Updated just now", short: "Updated", systemImage: "checkmark")
-					} else if justResigned, case .daysLeft = item.status {
+					} else if saysResigned {
 						JustDoneLabel("Re-signed just now", short: "Re-signed", systemImage: "checkmark")
 					} else if renewals.recentlyRenewed.contains(item.install.bundleID), case .daysLeft(let text) = item.status {
 						// Until the Library is left (#49).
@@ -781,8 +781,25 @@ struct LibraryRow: View {
 	private var action: LibraryItem.Action? {
 		if renews, item.needsAppleID != nil { return .signIn }
 		if renews { return renewals.isRenewing(item.install.bundleID) ? nil : .renew }
-		guard let resign else { return dataWaits ? LibraryItem.Action.putBack : item.primary }
+		guard let resign else {
+			if dataWaits { return .putBack }
+			// Open, as its line says it's re-signed (#75).
+			if saysResigned, item.canOpen { return .open }
+			return item.primary
+		}
 		return resign.canResign && !renewals.isRenewing(item.install.bundleID) ? .resign : nil
+	}
+
+	/// It was re-signed just now. In the Re-sign section, where updates
+	/// aren't shown, that's said over an update too, as for Atelier itself
+	/// in a copy, whose footer says to open it (#75).
+	private var saysResigned: Bool {
+		guard justResigned else { return false }
+		switch item.status {
+		case .daysLeft: return true
+		case .update, .skipped: return !showsUpdate
+		default: return false
+		}
 	}
 
 	/// Which apps renew, and why one didn't (#49).

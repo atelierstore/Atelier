@@ -441,10 +441,16 @@ nameInput.addEventListener("input", () => {
   reset();
   update();
 });
+/** The switch's text names the copy as it was typed: once the field is
+ *  left, so the field doesn't move under the caret as the text wraps. */
+const showCopyName = () => { $("copy-text-name").textContent = copyName(nameInput.value); };
 // An empty name is the copy's own, once the field is left.
 nameInput.addEventListener("change", () => {
   if (!nameInput.value.trim()) nameInput.value = COPY_NAME;
+  showCopyName();
 });
+// As a browser may bring back what was typed.
+showCopyName();
 
 /** The copy's name on the Home Screen, while Install as a Copy is on. */
 const copyNameShown = () => (state.wantsCopy ? copyName(nameInput.value) : null);
