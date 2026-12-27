@@ -6,7 +6,7 @@ import Observation
 import UIKit
 import UniformTypeIdentifiers
 
-/// Route A's setup (#9): the pairing file, LocalDevVPN and Wi-Fi, for
+/// Route A's setup (#9): the pairing file, a loopback VPN and Wi-Fi, for
 /// Settings › Installs › Setup and for the installer `InstallModel` uses.
 @MainActor
 @Observable
@@ -53,8 +53,11 @@ final class RouteASetup {
 	/// `udid` is the only device the profile Atelier was installed with
 	/// lists, as nothing has read it here and none came with this copy.
 	var udidFromProfile: Bool { notedUDID == nil && udid != nil }
-	/// As of launch, the last `refresh` or Atelier last coming to the front.
-	private(set) var isVPNInstalled = false
+	/// Whether LocalDevVPN is installed, as of launch, the last `refresh` or
+	/// Atelier last coming to the front. Atelier can connect it, as it
+	/// switches back by itself; any other loopback VPN the user connects
+	/// (#72).
+	private(set) var hasLocalDevVPN = false
 	/// Why the last import failed.
 	var importProblem: String?
 
@@ -85,21 +88,24 @@ final class RouteASetup {
 		// and background update runs ask isSetUp without Settings ever
 		// opening. Until then it read false, so no install got the
 		// system's bar or kept its secrets for a locked iPhone (#72).
-		isVPNInstalled = Self.vpnAppInstalled
+		hasLocalDevVPN = Self.localDevVPNInstalled
 		PhonePairing.shared.onPaired = { [weak self] in self?.pairingChanged() }
 	}
 
 	var isPaired: Bool { pairingSavedAt != nil }
-	/// Paired and LocalDevVPN installed: the setup is finished, and installs
-	/// go through route A whenever it can install.
-	var isSetUp: Bool { isPaired && isVPNInstalled }
+	/// Paired, with LocalDevVPN installed or a loopback VPN that has passed
+	/// the check once, as StikDebug counts it: the setup is finished, and
+	/// installs go through route A whenever it can install. Until 27 Dec
+	/// 2026 only LocalDevVPN counted, which left the App Store on 10 Dec
+	/// (#72).
+	var isSetUp: Bool { isPaired && (hasLocalDevVPN || hasPassedCheck) }
 
-	/// Re-reads the pairing file and checks LocalDevVPN, Wi-Fi and the
+	/// Re-reads the pairing file and checks the loopback VPN, Wi-Fi and the
 	/// install service, looking up its port for up to `seconds` when it
 	/// doesn't answer.
 	func refresh(lookingFor seconds: TimeInterval = 3) async {
 		pairingChanged()
-		isVPNInstalled = Self.vpnAppInstalled
+		hasLocalDevVPN = Self.localDevVPNInstalled
 		network = await Self.networkStatus(lookingFor: seconds)
 		notePassedCheck()
 		if isPaired, network == .ready,
@@ -120,8 +126,8 @@ final class RouteASetup {
 		checkedAgainAt = .now
 	}
 
-	/// Refreshes whenever the network changes, such as Wi-Fi or LocalDevVPN
-	/// coming back, until the calling task is cancelled. The screen's check
+	/// Refreshes whenever the network changes, such as Wi-Fi or the loopback
+	/// VPN coming back, until the calling task is cancelled. The screen's check
 	/// otherwise kept the reading from before Wi-Fi had rejoined.
 	func watchNetwork() async {
 		let monitor = NWPathMonitor()
@@ -144,11 +150,11 @@ final class RouteASetup {
 
 	/// Checks again whether LocalDevVPN is installed, as when Atelier comes
 	/// to the front: it may have been installed or deleted meanwhile.
-	func checkVPNInstalled() {
-		isVPNInstalled = Self.vpnAppInstalled
+	func checkLocalDevVPN() {
+		hasLocalDevVPN = Self.localDevVPNInstalled
 	}
 
-	private static var vpnAppInstalled: Bool {
+	private static var localDevVPNInstalled: Bool {
 		vpnURL.map { UIApplication.shared.canOpenURL($0) } ?? false
 	}
 
@@ -316,9 +322,18 @@ final class RouteASetup {
 	}
 
 	static func networkStatus(lookingFor seconds: TimeInterval = 3) async -> RouteANetwork.Status {
-		await RouteANetwork.status(interfaces: RouteANetwork.interfaces()) {
+		let status = await RouteANetwork.status(interfaces: RouteANetwork.interfaces()) {
 			await shared.probeService(lookingFor: seconds)
+		} loopback: {
+			await loopsBack()
 		}
+		// The service seemed to answer, but the VPN took the connection
+		// itself: reconnecting the loopback VPN, or picking its loopback
+		// profile, is what helps.
+		if status == .unreachable(RouteANetwork.Probe.notHandedBack) {
+			shared.serviceFix = .reconnectVPN
+		}
+		return status
 	}
 
 	/// Probes iOS's install service on the port its pairing service was last
@@ -358,11 +373,11 @@ final class RouteASetup {
 	/// the check first. Picking `refused` with Local Network off for Atelier
 	/// shows the Local Network fix for real.
 	enum TestFailure: String, CaseIterable {
-		/// Port 1 through LocalDevVPN, where nothing listens, so the iPhone
-		/// refuses, as when its pairing service has moved or stopped.
+		/// Port 1 through the loopback VPN, where nothing listens, so the
+		/// iPhone refuses, as when its pairing service has moved or stopped.
 		case refused
 		/// 192.0.2.1, an address kept for documentation that nothing answers
-		/// on, as when LocalDevVPN doesn't pass the connection.
+		/// on, as when the loopback VPN doesn't pass the connection.
 		case noAnswer
 
 		var title: String {
@@ -431,6 +446,72 @@ final class RouteASetup {
 			}
 			connection.start(queue: queue)
 			queue.asyncAfter(deadline: .now() + timeout) { finish(.failed("no answer")) }
+		}
+	}
+
+	/// Whether a TCP connection to 10.7.0.1 comes back to Atelier: a
+	/// listener of its own takes it, and the bytes sent arrive. Only a
+	/// loopback VPN hands it back. A VPN that takes connections itself, such
+	/// as a proxy's without a loopback rule, answers for any address and
+	/// never brings one back (#72). StikDebug and BariStore check the same
+	/// way, with LocalDevVPN and Clash Mi.
+	nonisolated private static func loopsBack(timeout: TimeInterval = 1) async -> Bool {
+		await withCheckedContinuation { continuation in
+			let queue = DispatchQueue(label: "com.atelier.app.routeA.loopback")
+			guard let listener = try? NWListener(using: .tcp) else {
+				continuation.resume(returning: false)
+				return
+			}
+			let word = Data("Atelier \(UUID().uuidString)".utf8)
+			var outgoing: NWConnection?
+			var incoming: NWConnection?
+			var finished = false
+			func finish(_ looped: Bool) {
+				guard !finished else { return }
+				finished = true
+				outgoing?.cancel()
+				incoming?.cancel()
+				listener.cancel()
+				continuation.resume(returning: looped)
+			}
+			listener.newConnectionHandler = { connection in
+				guard incoming == nil else {
+					connection.cancel()
+					return
+				}
+				incoming = connection
+				connection.start(queue: queue)
+				connection.receive(minimumIncompleteLength: word.count, maximumLength: word.count) { data, _, _, _ in
+					finish(data == word)
+				}
+			}
+			listener.stateUpdateHandler = { state in
+				switch state {
+				case .ready:
+					guard let port = listener.port else { return finish(false) }
+					let connection = NWConnection(host: NWEndpoint.Host(RouteANetwork.deviceAddress), port: port, using: .tcp)
+					outgoing = connection
+					connection.stateUpdateHandler = { state in
+						switch state {
+						case .ready:
+							connection.send(content: word, completion: .contentProcessed { error in
+								if error != nil { finish(false) }
+							})
+						case .waiting, .failed:
+							finish(false)
+						default:
+							break
+						}
+					}
+					connection.start(queue: queue)
+				case .failed:
+					finish(false)
+				default:
+					break
+				}
+			}
+			listener.start(queue: queue)
+			queue.asyncAfter(deadline: .now() + timeout) { finish(false) }
 		}
 	}
 

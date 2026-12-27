@@ -857,37 +857,87 @@ final class PairingInstallerTests: XCTestCase {
 final class RouteANetworkTests: XCTestCase {
 	private let wifi = RouteANetwork.Interface(name: "en0", address: "192.168.1.20")
 	private let vpn = RouteANetwork.Interface(name: "utun7", address: "10.7.1.1")
+	/// Clash Mi's tunnel, with BariStore's loopback profile (#72).
+	private let clashMi = RouteANetwork.Interface(name: "utun5", address: "198.18.0.1")
+
+	/// LocalDevVPN is known to hand connections back: nothing checks it.
+	private func noLoopbackCheck() async -> Bool {
+		XCTFail("checked whether LocalDevVPN hands connections back")
+		return false
+	}
 
 	func testReadyWithTheVPNWiFiAndAnOpenPort() async {
-		let status = await RouteANetwork.status(interfaces: [wifi, vpn]) { .open }
+		let status = await RouteANetwork.status(interfaces: [wifi, vpn]) { .open } loopback: { await self.noLoopbackCheck() }
 		XCTAssertEqual(status, .ready)
 	}
 
 	/// The interface's name changes between connections (utun10, then utun7).
 	func testFindsLocalDevVPNByItsAddressOnAnyInterface() async {
 		let renamed = RouteANetwork.Interface(name: "utun10", address: "10.7.1.1")
-		let status = await RouteANetwork.status(interfaces: [wifi, renamed]) { .open }
+		let status = await RouteANetwork.status(interfaces: [wifi, renamed]) { .open } loopback: { await self.noLoopbackCheck() }
 		XCTAssertEqual(status, .ready)
+		XCTAssertTrue(RouteANetwork.isLocalDevVPN(among: [wifi, renamed]))
+		XCTAssertFalse(RouteANetwork.isLocalDevVPN(among: [wifi, clashMi]))
 	}
 
-	func testNoTunnelAddressMeansTheVPNIsOff() async {
-		let other = RouteANetwork.Interface(name: "utun3", address: "10.8.0.2")
+	func testNoTunnelMeansTheVPNIsOff() async {
 		var probed = false
-		let status = await RouteANetwork.status(interfaces: [wifi, other]) {
+		let status = await RouteANetwork.status(interfaces: [wifi]) {
 			probed = true
 			return .open
+		} loopback: {
+			probed = true
+			return true
 		}
 		XCTAssertEqual(status, .vpnOff)
 		XCTAssertFalse(probed)
 	}
 
+	/// Another loopback VPN, such as Clash Mi's, that hands the connection
+	/// back to Atelier (#72).
+	func testAnotherVPNThatHandsConnectionsBackIsReady() async {
+		var checked = false
+		let status = await RouteANetwork.status(interfaces: [wifi, clashMi]) { .open } loopback: {
+			checked = true
+			return true
+		}
+		XCTAssertEqual(status, .ready)
+		XCTAssertTrue(checked)
+	}
+
+	/// A proxy's VPN without a loopback rule takes the connection itself, so
+	/// the probe gets through without reaching the phone.
+	func testAVPNThatTakesConnectionsItselfIsNotALoopback() async {
+		let status = await RouteANetwork.status(interfaces: [wifi, clashMi]) { .open } loopback: { false }
+		XCTAssertEqual(status, .unreachable(RouteANetwork.Probe.notHandedBack))
+		XCTAssertNotNil(status.problem)
+	}
+
+	/// A refusal comes from the phone, so the VPN got the connection there:
+	/// there's nothing more to check.
+	func testARefusalThroughAnotherVPNIsTheService() async {
+		let status = await RouteANetwork.status(interfaces: [wifi, clashMi]) { .failed("refused") } loopback: { await self.noLoopbackCheck() }
+		XCTAssertEqual(status, .unreachable("refused"))
+	}
+
+	/// iOS's own utun interfaces have only IPv6 addresses, which
+	/// `interfaces` leaves out; a loopback address isn't a tunnel.
+	func testOnlyAUtunInterfaceIsATunnel() {
+		XCTAssertTrue(RouteANetwork.isTunnel(clashMi))
+		XCTAssertFalse(RouteANetwork.isTunnel(wifi))
+		XCTAssertFalse(RouteANetwork.isTunnel(RouteANetwork.Interface(name: "lo0", address: "127.0.0.1")))
+		XCTAssertFalse(RouteANetwork.isTunnel(RouteANetwork.Interface(name: "pdp_ip0", address: "10.71.4.2")))
+	}
+
 	func testNoWiFiAddress() async {
-		let status = await RouteANetwork.status(interfaces: [vpn]) { .open }
+		let status = await RouteANetwork.status(interfaces: [vpn]) { .open } loopback: { await self.noLoopbackCheck() }
 		XCTAssertEqual(status, .noWiFi)
+		let other = await RouteANetwork.status(interfaces: [clashMi]) { .open } loopback: { true }
+		XCTAssertEqual(other, .noWiFi)
 	}
 
 	func testARefusedPort() async {
-		let status = await RouteANetwork.status(interfaces: [wifi, vpn]) { .failed("refused") }
+		let status = await RouteANetwork.status(interfaces: [wifi, vpn]) { .failed("refused") } loopback: { await self.noLoopbackCheck() }
 		XCTAssertEqual(status, .unreachable("refused"))
 		XCTAssertNotNil(status.problem)
 	}

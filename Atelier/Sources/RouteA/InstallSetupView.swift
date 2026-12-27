@@ -96,7 +96,7 @@ struct InstallSetupView: View {
 	private func isDone(_ step: Step) -> Bool {
 		switch step {
 		case .pair: setup.isPaired && !pairing.isActive
-		case .vpn: setup.isVPNInstalled && vpnOK == true
+		case .vpn: setup.hasLocalDevVPN && vpnOK == true
 		case .check: isDone(.pair) && isDone(.vpn) && setup.network == .ready && autoUpdatesAnswered
 		}
 	}
@@ -381,7 +381,7 @@ struct InstallSetupView: View {
 
 	@ViewBuilder
 	private var vpnCard: some View {
-		if !setup.isVPNInstalled {
+		if !setup.hasLocalDevVPN {
 			cardTop("Connect LocalDevVPN", symbol: "shield", tint: .blue, status: "Step 1 of 2")
 			cardText("Get LocalDevVPN from the App Store", "then come back here and tap Connect")
 			Text("LocalDevVPN is a free App Store app. It lets Atelier reach iOS's install service on this \(ThisDevice.name), without sending anything off it.")
@@ -598,7 +598,7 @@ struct InstallSetupView: View {
 		switch current {
 		case .pair:
 			return nil
-		case .vpn where !setup.isVPNInstalled:
+		case .vpn where !setup.hasLocalDevVPN:
 			return .init(title: "LocalDevVPN", symbol: "shield", tint: .blue, status: "Step 1 of 2",
 			             headline: "Get LocalDevVPN from the App Store", detail: "then come back to Atelier and tap Connect",
 			             progress: 0.5, compact: "1/2")

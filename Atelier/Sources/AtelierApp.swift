@@ -41,7 +41,7 @@ struct AtelierApp: App {
 			guard phase == .active else { return }
 			// LocalDevVPN may have been installed meanwhile, which decides
 			// whether installs can be direct and so get the system's bar.
-			RouteASetup.shared.checkVPNInstalled()
+			RouteASetup.shared.checkLocalDevVPN()
 			BackgroundInstalls.shared.becameActive()
 			BackgroundDownloads.shared.update()
 		}

@@ -6,20 +6,24 @@ import Glibc
 /// Whether route A can reach iOS's install service right now (#9).
 ///
 /// iOS 27 refuses an app's own connections to the install service, so route
-/// A connects to 10.7.0.1, which LocalDevVPN routes back into the phone as if
-/// from another computer. On iOS 27.0.1 (docs/install-routes.md):
+/// A connects to 10.7.0.1, which a loopback VPN hands back to the phone as if
+/// from another computer. LocalDevVPN did only that; it left the App Store
+/// on 10 Dec 2026, and any VPN that hands 10.7.0.1 back will do, such as
+/// Clash Mi with a loopback profile (#72). On iOS 27.0.1
+/// (docs/install-routes.md):
 ///
-/// - LocalDevVPN gives its tunnel 10.7.1.1, on an interface whose name
-///   changes, so the address is what tells it's connected.
+/// - A VPN's tunnel is a `utun` interface with an IPv4 address, whose name
+///   changes. LocalDevVPN's has 10.7.1.1.
 /// - Without a Wi-Fi address (`en0`), the phone refuses route A's
-///   connections even through LocalDevVPN.
+///   connections even through the loopback VPN.
 /// - With both, 10.7.0.1 accepts a connection on the port of iOS's
 ///   RemotePairing service, usually 49152 (`port`).
 public enum RouteANetwork {
-	/// Where LocalDevVPN routes route A's connections. A setting for it only
-	/// lets a user break route A, as the spike's did.
+	/// Where a loopback VPN hands route A's connections back to the phone. A
+	/// setting for it only lets a user break route A, as the spike's did.
 	public static let deviceAddress = "10.7.0.1"
-	/// LocalDevVPN's own address on its tunnel.
+	/// LocalDevVPN's own address on its tunnel, which tells it from other
+	/// loopback VPNs.
 	public static let tunnelAddress = "10.7.1.1"
 	/// The port iOS's RemotePairing service, which route A's pairing file
 	/// opens, usually takes, and the one route A tries until it has found
@@ -44,12 +48,14 @@ public enum RouteANetwork {
 
 	public enum Status: Equatable, Sendable {
 		case ready
-		/// No interface has LocalDevVPN's address.
+		/// No VPN is connected: no tunnel interface has an IPv4 address.
 		case vpnOff
-		/// LocalDevVPN is on, but the phone has no Wi-Fi address.
+		/// A VPN is connected, but the phone has no Wi-Fi address.
 		case noWiFi
 		/// Both are there, and the install service didn't take the
-		/// connection: "refused", or how it failed.
+		/// connection: "refused", or how it failed. `Probe.notHandedBack`
+		/// when something took it, and the VPN doesn't hand Atelier's own
+		/// connections back, so it wasn't the phone.
 		case unreachable(String)
 
 		/// Why route A can't do what was asked of it: an install, deleting
@@ -96,8 +102,13 @@ public enum RouteANetwork {
 		case failed(String)
 
 		/// How `failed` says the connection was refused: it got through
-		/// LocalDevVPN to the device, and nothing listened on the port.
+		/// the loopback VPN to the device, and nothing listened on the port.
 		public static let refusal = "refused"
+		/// How `unreachable` says the connection was taken, but not by the
+		/// phone: the VPN connected doesn't hand Atelier's own connections
+		/// back. A proxy's VPN takes every connection itself, for any
+		/// address, unless it has a loopback rule for 10.7.0.1 (#72).
+		public static let notHandedBack = "no loopback"
 	}
 
 	/// The interface that has the Wi-Fi address.
@@ -110,14 +121,34 @@ public enum RouteANetwork {
 		interfaces().contains { $0.name == wifiInterface }
 	}
 
+	/// Whether an interface is a VPN's tunnel: a `utun` interface with an
+	/// IPv4 address, as `interfaces` lists only those. iOS's own `utun`
+	/// interfaces have only IPv6 addresses; StikDebug and BariStore tell a
+	/// VPN is connected the same way (#72).
+	static func isTunnel(_ interface: Interface) -> Bool {
+		interface.name.hasPrefix("utun")
+	}
+
+	/// Whether LocalDevVPN is the VPN connected, by its tunnel's address.
+	public static func isLocalDevVPN(among interfaces: [Interface]) -> Bool {
+		interfaces.contains { $0.address == tunnelAddress }
+	}
+
 	/// The status from the interfaces and, when they look right, a probe of
-	/// the install service.
-	public static func status(interfaces: [Interface], probe: () async -> Probe) async -> Status {
-		guard interfaces.contains(where: { $0.address == tunnelAddress }) else { return .vpnOff }
+	/// the install service. When the probe gets through, `loopback` says
+	/// whether the VPN hands Atelier's own connections back, as a VPN that
+	/// takes connections itself, such as a proxy's, answers for 10.7.0.1
+	/// without the phone. LocalDevVPN is known to (#72).
+	public static func status(interfaces: [Interface], probe: () async -> Probe, loopback: () async -> Bool) async -> Status {
+		let localDevVPN = isLocalDevVPN(among: interfaces)
+		guard localDevVPN || interfaces.contains(where: isTunnel) else { return .vpnOff }
 		guard interfaces.contains(where: { $0.name == wifiInterface }) else { return .noWiFi }
 		switch await probe() {
-		case .open: return .ready
-		case .failed(let how): return .unreachable(how)
+		case .open:
+			if localDevVPN { return .ready }
+			return await loopback() ? .ready : .unreachable(Probe.notHandedBack)
+		case .failed(let how):
+			return .unreachable(how)
 		}
 	}
 
@@ -181,8 +212,9 @@ public enum RouteANetwork {
 		/// Refused, and iOS didn't let Atelier look for where the service
 		/// went: Local Network is off for Atelier.
 		case allowLocalNetwork
-		/// No answer at all, or another error: the connection may not be
-		/// getting through LocalDevVPN.
+		/// No answer at all, or another error, or the VPN doesn't hand
+		/// connections back: the connection may not be getting through the
+		/// loopback VPN.
 		case reconnectVPN
 	}
 
@@ -254,8 +286,8 @@ public enum RouteANetwork {
 
 	/// The fix for a probe of the port in use that failed `how`, after a
 	/// lookup that found `discovery`. Anything but a refusal may mean the
-	/// connection didn't get through LocalDevVPN, which comes first: until
-	/// it does, the device can't answer wherever the service is.
+	/// connection didn't get through the loopback VPN, which comes first:
+	/// until it does, the device can't answer wherever the service is.
 	static func fix(after how: String, _ discovery: Discovery) -> ServiceFix {
 		guard how == Probe.refusal else { return .reconnectVPN }
 		return discovery == .blocked ? .allowLocalNetwork : .restart
