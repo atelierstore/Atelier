@@ -15,6 +15,12 @@ import Foundation
 ///   usually Apple refusing the Apple ID rather than the server, so two more
 ///   servers at most, of another kind than those it came from (a Mac's,
 ///   Windows' ADI or another).
+/// - Apple refusing the server's machine before it looks at the Apple ID:
+///   "possible environment mismatch" (-29004), which Apple has answered most
+///   new machines with since 22 Dec 2026, or -22410, a machine made as
+///   another client. Apple never takes a machine it refused, and each new
+///   one has a new chance, so the same server again with a new machine,
+///   `newMachines` times at most, then the next server.
 /// - A wrong password, a locked Apple ID, a cancelled code or a refusal of
 ///   Apple's developer services: no other server changes that, so it stops.
 /// - Apple's own servers failing (#42): no answer in time, a server error,
@@ -31,12 +37,18 @@ public struct AnisetteRoute: Sendable {
 		case tryAgain
 		/// Apple's "This action cannot be completed at this time" (-80045).
 		case refused
+		/// Apple refused the server's machine (-29004 or -22410): the
+		/// sign-in deletes it, for the next try to make a new one.
+		case machineRefused
 		/// Nothing another server would change.
 		case final
 	}
 
 	/// How many more servers a sign-in tries after Apple's first -80045.
 	public static let moreAfterRefusal = 2
+	/// How many new machines a sign-in makes through one server after Apple
+	/// refused its machine, before it goes on to the next server.
+	public static let newMachines = 3
 
 	/// The servers in the order they're tried.
 	public let servers: [AnisetteList.Server]
@@ -53,6 +65,7 @@ public struct AnisetteRoute: Sendable {
 
 	private var position: Int?
 	private var triedAgain = false
+	private var newMachinesHere = 0
 	private var refusedKinds: Set<String> = []
 
 	/// Through Atelier's list, starting with the server the last sign-in
@@ -108,6 +121,11 @@ public struct AnisetteRoute: Sendable {
 			return servers[position]
 		case .tryAgain, .server:
 			return advance(from: position)
+		case .machineRefused where newMachinesHere < Self.newMachines:
+			newMachinesHere += 1
+			return servers[position]
+		case .machineRefused:
+			return advance(from: position)
 		case .refused:
 			refusals += 1
 			guard refusals <= Self.moreAfterRefusal else { return nil }
@@ -129,6 +147,7 @@ public struct AnisetteRoute: Sendable {
 			}
 			position = candidate
 			triedAgain = false
+			newMachinesHere = 0
 			tried.append(server)
 			return server
 		}

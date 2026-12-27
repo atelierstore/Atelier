@@ -43,6 +43,19 @@ final class AnisetteMachineTests: XCTestCase {
 		XCTAssertTrue(hasState)
 	}
 
+	func testARefusedMachineGoesAndTheNextIsMadeAsTheSameClientInfo() throws {
+		XCTAssertEqual(try machine.ready(for: macOSX), .new)
+		try makeState()
+		try machine.forget()
+		XCTAssertFalse(hasState)
+		XCTAssertEqual(try machine.ready(for: macOSX), .new)
+		try makeState()
+		XCTAssertEqual(machine.madeAs, macOSX)
+		// With none left, there's nothing to delete.
+		try machine.forget()
+		XCTAssertNoThrow(try machine.forget())
+	}
+
 	func testAStateMadeAsAnotherClientInfoGoes() throws {
 		try makeState()
 		try machine.note(macOS)

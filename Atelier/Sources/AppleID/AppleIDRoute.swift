@@ -80,6 +80,9 @@ enum AppleIDRoute {
 				// Apple's "Try again" goes through the same server once more,
 				// a moment later.
 				if error.isTryAgain { try? await Task.sleep(for: .seconds(2)) }
+				// A machine Apple refused stays refused: the next try through
+				// this server makes a new one.
+				if error.isMachineRefused { forget(AnisetteMachine(server: current, storage: storage), server: current) }
 				server = route.next(after: error.routeFailure)
 			} catch {
 				AppleIDLog.note("sign-in via \(current.host): \(error.localizedDescription)")
@@ -103,6 +106,17 @@ enum AppleIDRoute {
 		case .replaced(nil): "a new machine, as the last was made before Atelier noted the client info"
 		}
 		AppleIDLog.note("sign-in: \(what), sending \(clientInfo.clientInfo)\(server.usesOwnClientInfo ? ", the server's own" : "")")
+	}
+
+	/// Deletes `server`'s machine, which Apple refused, and says so in the
+	/// log.
+	private static func forget(_ machine: AnisetteMachine, server: AnisetteList.Server) {
+		do {
+			try machine.forget()
+			AppleIDLog.note("sign-in: Apple refused \(server.host)'s machine, so it's deleted")
+		} catch {
+			AppleIDLog.note("sign-in: deleting \(server.host)'s machine: \(error.localizedDescription)")
+		}
 	}
 
 	/// "Apple didn’t register this iPhone. Apple says: “Your development
