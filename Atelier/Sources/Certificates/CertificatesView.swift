@@ -253,7 +253,7 @@ private struct ThisIPhoneSection: View {
 			let from = routeA.udidFromInstaller ? "From the Atelier that installed this copy" : "Read during setup"
 			return "\(from)\(registered). Atelier checks that each profile lists this \(device)\(developerMode). Tap the UDID to copy it."
 		} else if routeA.isSetUp {
-			return "Atelier reads it the next time it connects, on Wi-Fi with LocalDevVPN connected. It then checks that each profile lists this \(device)."
+			return "Atelier reads it the next time it connects, on Wi-Fi with \(LoopbackVPN.name) connected. It then checks that each profile lists this \(device)."
 		} else {
 			return "iOS doesn't let apps read it. Atelier can once you finish setting it up, in Settings › Installs, and then checks that each profile lists this \(device)."
 		}

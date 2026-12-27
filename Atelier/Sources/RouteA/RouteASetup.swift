@@ -32,9 +32,6 @@ final class RouteASetup {
 	/// answer (Bool): Turn On Automatic Updates or Not Now. It's asked once,
 	/// while they're off (3 Nov 2026).
 	static let autoUpdatesAskedKey = "setupAutoUpdatesAsked"
-	/// LocalDevVPN on the App Store, the listing SideStore, StikDebug and
-	/// Feather link to.
-	static let localDevVPNAppStore = URL(string: "https://apps.apple.com/app/id6755608044")!
 
 	private(set) var pairingSavedAt: Date?
 	/// As of the last `refresh`; nil before the first.
@@ -58,6 +55,10 @@ final class RouteASetup {
 	/// switches back by itself; any other loopback VPN the user connects
 	/// (#72).
 	private(set) var hasLocalDevVPN = false
+	/// Whether Atelier's text names LocalDevVPN (`LoopbackVPN`): it's
+	/// installed, and no other VPN is connected instead. Kept here too, so
+	/// the screens that read it follow it.
+	private(set) var namesLocalDevVPN = true
 	/// Why the last import failed.
 	var importProblem: String?
 
@@ -89,6 +90,7 @@ final class RouteASetup {
 		// opening. Until then it read false, so no install got the
 		// system's bar or kept its secrets for a locked iPhone (#72).
 		hasLocalDevVPN = Self.localDevVPNInstalled
+		nameLoopbackVPN()
 		PhonePairing.shared.onPaired = { [weak self] in self?.pairingChanged() }
 	}
 
@@ -152,6 +154,17 @@ final class RouteASetup {
 	/// to the front: it may have been installed or deleted meanwhile.
 	func checkLocalDevVPN() {
 		hasLocalDevVPN = Self.localDevVPNInstalled
+		nameLoopbackVPN()
+	}
+
+	/// Names LocalDevVPN while it's installed and no other VPN is connected
+	/// instead; "your loopback VPN" otherwise (#72). It follows what
+	/// Atelier does: with nothing connected, an install opens LocalDevVPN
+	/// when it's there.
+	private func nameLoopbackVPN(among interfaces: [RouteANetwork.Interface] = RouteANetwork.interfaces()) {
+		let names = hasLocalDevVPN && !RouteANetwork.hasOtherVPN(among: interfaces)
+		LoopbackVPN.isLocalDevVPN = names
+		if namesLocalDevVPN != names { namesLocalDevVPN = names }
 	}
 
 	private static var localDevVPNInstalled: Bool {
@@ -240,7 +253,8 @@ final class RouteASetup {
 	@ObservationIgnored private var readingDeveloperMode = 0
 	private(set) var developerMode: Bool? = UserDefaults.standard.object(forKey: RouteASetup.developerModeKey) as? Bool
 
-	/// Reads Developer Mode through LocalDevVPN and logs it when it changes.
+	/// Reads Developer Mode through the loopback VPN and logs it when it
+	/// changes.
 	/// Reads the UDID through the same tunnel, so the certificate notes can
 	/// check the profile once the setup is finished, before any install
 	/// (#45).
@@ -249,7 +263,7 @@ final class RouteASetup {
 			PhonePairing.shared.note("Couldn't read Developer Mode: the pairing file can't be read")
 			return
 		}
-		PhonePairing.shared.note("Reading Developer Mode over LocalDevVPN…")
+		PhonePairing.shared.note("Reading Developer Mode over \(LoopbackVPN.name)…")
 		// The tunnel calls block with no timeout of their own; say so in the
 		// log if one hangs.
 		readingDeveloperMode += 1
@@ -322,18 +336,13 @@ final class RouteASetup {
 	}
 
 	static func networkStatus(lookingFor seconds: TimeInterval = 3) async -> RouteANetwork.Status {
-		let status = await RouteANetwork.status(interfaces: RouteANetwork.interfaces()) {
+		let interfaces = RouteANetwork.interfaces()
+		shared.nameLoopbackVPN(among: interfaces)
+		return await RouteANetwork.status(interfaces: interfaces) {
 			await shared.probeService(lookingFor: seconds)
 		} loopback: {
 			await loopsBack()
 		}
-		// The service seemed to answer, but the VPN took the connection
-		// itself: reconnecting the loopback VPN, or picking its loopback
-		// profile, is what helps.
-		if status == .unreachable(RouteANetwork.Probe.notHandedBack) {
-			shared.serviceFix = .reconnectVPN
-		}
-		return status
 	}
 
 	/// Probes iOS's install service on the port its pairing service was last
@@ -463,6 +472,7 @@ final class RouteASetup {
 				return
 			}
 			let word = Data("Atelier \(UUID().uuidString)".utf8)
+			// Only touched on `queue`, through these functions, as probe's.
 			var outgoing: NWConnection?
 			var incoming: NWConnection?
 			var finished = false
@@ -474,12 +484,33 @@ final class RouteASetup {
 				listener.cancel()
 				continuation.resume(returning: looped)
 			}
+			func isFirst(_ connection: NWConnection) -> Bool {
+				guard incoming == nil else { return false }
+				incoming = connection
+				return true
+			}
+			func send(to port: NWEndpoint.Port) {
+				let connection = NWConnection(host: NWEndpoint.Host(RouteANetwork.deviceAddress), port: port, using: .tcp)
+				outgoing = connection
+				connection.stateUpdateHandler = { state in
+					switch state {
+					case .ready:
+						connection.send(content: word, completion: .contentProcessed { error in
+							if error != nil { finish(false) }
+						})
+					case .waiting, .failed:
+						finish(false)
+					default:
+						break
+					}
+				}
+				connection.start(queue: queue)
+			}
 			listener.newConnectionHandler = { connection in
-				guard incoming == nil else {
+				guard isFirst(connection) else {
 					connection.cancel()
 					return
 				}
-				incoming = connection
 				connection.start(queue: queue)
 				connection.receive(minimumIncompleteLength: word.count, maximumLength: word.count) { data, _, _, _ in
 					finish(data == word)
@@ -488,22 +519,11 @@ final class RouteASetup {
 			listener.stateUpdateHandler = { state in
 				switch state {
 				case .ready:
-					guard let port = listener.port else { return finish(false) }
-					let connection = NWConnection(host: NWEndpoint.Host(RouteANetwork.deviceAddress), port: port, using: .tcp)
-					outgoing = connection
-					connection.stateUpdateHandler = { state in
-						switch state {
-						case .ready:
-							connection.send(content: word, completion: .contentProcessed { error in
-								if error != nil { finish(false) }
-							})
-						case .waiting, .failed:
-							finish(false)
-						default:
-							break
-						}
+					if let port = listener.port {
+						send(to: port)
+					} else {
+						finish(false)
 					}
-					connection.start(queue: queue)
 				case .failed:
 					finish(false)
 				default:
@@ -589,7 +609,7 @@ final class RouteASetup {
 	}
 
 	/// This iPhone's UDID, which an Apple ID's team registers it with
-	/// (#49): `udid`, or read now through LocalDevVPN.
+	/// (#49): `udid`, or read now through the loopback VPN.
 	func readUDID() async throws -> String {
 		if let udid, !udid.isEmpty { return udid }
 		let pairingFile = try PairingFileStore.standard().load()

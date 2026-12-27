@@ -530,7 +530,7 @@ private struct AppleIDStatusSection: View {
 		} else if renews > .now {
 			first.isOwn ? "It renews itself \(AppProfileDays.day(renews)), so it keeps opening." : "Atelier renews it \(AppProfileDays.day(renews)), so it keeps opening."
 		} else {
-			first.isOwn ? "It renews itself while LocalDevVPN is connected, so it keeps opening." : "Atelier renews it while LocalDevVPN is connected, so it keeps opening."
+			first.isOwn ? "It renews itself while \(LoopbackVPN.name) is connected, so it keeps opening." : "Atelier renews it while \(LoopbackVPN.name) is connected, so it keeps opening."
 		}
 		return LimitRow(title: title, value: AppProfileDays.text(until: expires), note: "\(first.name), on \(day). \(renewal)")
 	}

@@ -59,17 +59,20 @@ public enum RouteANetwork {
 		case unreachable(String)
 
 		/// Why route A can't do what was asked of it: an install, deleting
-		/// an app, putting its data back.
+		/// an app, putting its data back. Atelier opens LocalDevVPN itself
+		/// before saying it's off; another loopback VPN only the user can
+		/// turn on (#72).
 		public var problem: String? {
 			switch self {
 			case .ready: nil
-			case .vpnOff: "This needs LocalDevVPN, and it isn't connected. Open LocalDevVPN and tap Connect."
+			case .vpnOff where LoopbackVPN.isLocalDevVPN: "This needs LocalDevVPN, and it isn't connected. Open LocalDevVPN and tap Connect."
+			case .vpnOff: "This needs your loopback VPN, and it isn't connected. Turn it on, then try again."
 			case .noWiFi: "This needs Wi-Fi. Connect to Wi-Fi, then try again."
 			// Settings › Installs › Setup's check offers the fix that fits
 			// (`ServiceFix`); turning LocalDevVPN off and on, which this said
 			// until 1 Nov 2026, can't help a refusal. How it failed goes in
 			// the setup's check.
-			case .unreachable: "Atelier couldn't reach iOS through LocalDevVPN. Settings › Installs › Setup says what to try."
+			case .unreachable: "Atelier couldn't reach iOS through \(LoopbackVPN.name). Settings › Installs › Setup says what to try."
 			}
 		}
 
@@ -78,10 +81,18 @@ public enum RouteANetwork {
 		public var setupProblem: String? {
 			switch self {
 			case .ready: nil
-			case .vpnOff: "Open LocalDevVPN and tap Connect."
-			case .noWiFi: "Connect to Wi-Fi. The setup only works on Wi-Fi, even with LocalDevVPN connected."
-			case .unreachable(let how): "iOS's install service didn't answer through LocalDevVPN (\(how))."
+			case .vpnOff where LoopbackVPN.isLocalDevVPN: "Open LocalDevVPN and tap Connect."
+			case .vpnOff: "Turn on your loopback VPN."
+			case .noWiFi: "Connect to Wi-Fi. The setup only works on Wi-Fi, even with \(LoopbackVPN.name) connected."
+			case .unreachable(let how): "iOS's install service didn't answer through \(LoopbackVPN.name) (\(how))."
 			}
+		}
+
+		/// The VPN connected took the connection itself, so it isn't a
+		/// loopback (`Probe.notHandedBack`): the setup's step 2, not its
+		/// check, says so (#72).
+		public var isNotALoopback: Bool {
+			self == .unreachable(Probe.notHandedBack)
 		}
 	}
 
@@ -132,6 +143,11 @@ public enum RouteANetwork {
 	/// Whether LocalDevVPN is the VPN connected, by its tunnel's address.
 	public static func isLocalDevVPN(among interfaces: [Interface]) -> Bool {
 		interfaces.contains { $0.address == tunnelAddress }
+	}
+
+	/// Whether a VPN other than LocalDevVPN is connected.
+	public static func hasOtherVPN(among interfaces: [Interface]) -> Bool {
+		!isLocalDevVPN(among: interfaces) && interfaces.contains(where: isTunnel)
 	}
 
 	/// The status from the interfaces and, when they look right, a probe of

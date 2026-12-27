@@ -230,7 +230,7 @@ struct CheckupSections: View {
 
 	private func footerText(of section: [Checkup.Item]) -> String? {
 		guard section.count == 1, let item = section.first else { return nil }
-		let needs = "A few minutes, once. It needs LocalDevVPN, a free App Store app, and works on Wi-Fi."
+		let needs = InstallSetup.needs
 		let setupNote = place == .getReady ? "\(needs) It's also in Settings › Installs." : needs
 		switch item.state {
 		case .optional:

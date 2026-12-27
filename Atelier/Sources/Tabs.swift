@@ -505,7 +505,8 @@ extension LibraryView {
 
 	/// "Their profiles end within 2 days. Atelier renews them by itself
 	/// while LocalDevVPN is connected. Renew connects it, then gets each a
-	/// new profile in a few seconds, without reinstalling."
+	/// new profile in a few seconds, without reinstalling." Another loopback
+	/// VPN Renew can't connect (#72).
 	///
 	/// Atelier itself, before the free Apple ID that installed it signs in
 	/// (#152): "A free Apple ID installed Atelier, so its profile ends on
@@ -538,9 +539,12 @@ extension LibraryView {
 		case (true, false): "Its profile ends within \(days) days."
 		case (false, false): "Their profiles end within \(days) days."
 		}
-		let rest = one
-			? "Atelier renews it by itself while LocalDevVPN is connected. Renew connects LocalDevVPN, then gets the app a new profile in a few seconds, without reinstalling."
-			: "Atelier renews them by itself while LocalDevVPN is connected. Renew connects it, then gets each a new profile in a few seconds, without reinstalling."
+		let rest = switch (one, LoopbackVPN.isLocalDevVPN) {
+		case (true, true): "Atelier renews it by itself while LocalDevVPN is connected. Renew connects LocalDevVPN, then gets the app a new profile in a few seconds, without reinstalling."
+		case (false, true): "Atelier renews them by itself while LocalDevVPN is connected. Renew connects it, then gets each a new profile in a few seconds, without reinstalling."
+		case (true, false): "Atelier renews it by itself while your loopback VPN is connected. With it connected, Renew gets the app a new profile in a few seconds, without reinstalling."
+		case (false, false): "Atelier renews them by itself while your loopback VPN is connected. With it connected, Renew gets each a new profile in a few seconds, without reinstalling."
+		}
 		return "\(lead) \(rest)"
 	}
 
@@ -820,9 +824,9 @@ struct SettingsView: View {
 					Text("Installs")
 				} footer: {
 					if routeA.isSetUp {
-						Text("On Wi-Fi with LocalDevVPN connected, Atelier installs in the background and keeps apps' data when it signs them again. Elsewhere, it can still install apps, but can't install updates on its own.")
+						Text("On Wi-Fi with \(LoopbackVPN.name) connected, Atelier installs in the background and keeps apps' data when it signs them again. Elsewhere, it can still install apps, but can't install updates on its own.")
 					} else {
-						Text("A few minutes, once. It needs LocalDevVPN, a free App Store app, and works on Wi-Fi.")
+						Text(InstallSetup.needs)
 					}
 				}
 				// Updates installed through route A (#72), which only the
@@ -835,7 +839,7 @@ struct SettingsView: View {
 					} header: {
 						Text("Updates")
 					} footer: {
-						Text("On Wi-Fi, Atelier downloads updates ahead, so Update only signs and installs. With this on, it installs them by itself, in the background, on Wi-Fi with LocalDevVPN connected.")
+						Text("On Wi-Fi, Atelier downloads updates ahead, so Update only signs and installs. With this on, it installs them by itself, in the background, on Wi-Fi with \(LoopbackVPN.name) connected.")
 					}
 					// Keeping apps' spots (9 Nov 2026), which reads and
 					// moves icons through Direct installs.
@@ -886,10 +890,10 @@ struct SettingsView: View {
 			.navigationDestination(isPresented: $settingUp) {
 				InstallSetupView()
 			}
-			// The setup counts as done once LocalDevVPN is installed, and
-			// Status says whether it can install now: read again as the
-			// network changes, such as LocalDevVPN connecting, and back in
-			// Atelier.
+			// The setup counts as done once LocalDevVPN is installed or the
+			// check has passed, and Status says whether it can install now:
+			// read again as the network changes, such as the loopback VPN
+			// connecting, and back in Atelier.
 			.task {
 				await routeA.refresh()
 				await routeA.watchNetwork()

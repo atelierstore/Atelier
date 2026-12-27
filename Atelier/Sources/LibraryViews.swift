@@ -1874,7 +1874,7 @@ struct InstalledWithCard: View {
 			} else if renews > now {
 				lines.append("Atelier renews it \(AppProfileDays.day(renews, now: now)), without reinstalling.")
 			} else {
-				lines.append("Atelier renews it while LocalDevVPN is connected, without reinstalling.")
+				lines.append("Atelier renews it while \(LoopbackVPN.name) is connected, without reinstalling.")
 			}
 		}
 		if let renewed = profile.renewedAt {
