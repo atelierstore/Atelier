@@ -1,0 +1,20 @@
+# Test for #72: everything goes through Clash Mi as with the live profile,
+# but with Clash Mi's DNS set to answer real addresses.
+mode: rule
+ipv6: false
+proxies: []
+rules:
+  - MATCH,DIRECT
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: redir-host
+  nameserver:
+    - 1.1.1.1
+    - 8.8.8.8
+tun:
+  enable: true
+  stack: gvisor
+  auto-route: true
+  loopback-address:
+    - 10.7.0.1

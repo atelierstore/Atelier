@@ -1,0 +1,22 @@
+# Test for #72: only 10.7.0.1 goes through Clash Mi, as with LocalDevVPN;
+# everything else stays off the VPN. DNS answers real addresses.
+mode: rule
+ipv6: false
+proxies: []
+rules:
+  - MATCH,DIRECT
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: redir-host
+  nameserver:
+    - 1.1.1.1
+    - 8.8.8.8
+tun:
+  enable: true
+  stack: gvisor
+  auto-route: true
+  route-address:
+    - 10.7.0.1/32
+  loopback-address:
+    - 10.7.0.1
