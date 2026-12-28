@@ -1,0 +1,15 @@
+# Atelier's loopback VPN for Clash Mi: what this iPhone sends to 10.7.0.1
+# comes back to it (mihomo's tun.loopback-address), so Atelier reaches iOS's
+# install service on it; everything else goes on as it would without the VPN.
+# Settings › Installs › Setup adds it. https://atelierstore.app
+mode: rule
+# No proxy: Clash Mi only takes a profile that has this key.
+proxies: []
+rules:
+  - MATCH,DIRECT
+tun:
+  enable: true
+  stack: gvisor
+  auto-route: true
+  loopback-address:
+    - 10.7.0.1
