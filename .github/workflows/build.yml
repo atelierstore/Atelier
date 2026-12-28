@@ -271,6 +271,7 @@ jobs:
             build
 
       - name: Package the unsigned IPA
+        id: package
         run: |
           rm -rf Payload Atelier-unsigned.ipa
           mkdir Payload
@@ -313,7 +314,11 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2> /dev/null || true
           rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/Signulous.mobileprovision"
 
+      # Also when signing failed, as it does once the certificate in the
+      # secrets has expired: the unsigned IPA is still what Atelier and the
+      # certificate page sign. The job still fails.
       - name: Keep the unsigned IPA
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # As the file itself rather than in a ZIP, named Atelier-unsigned.ipa.
@@ -329,7 +334,7 @@ jobs:
       # token, and share nothing. A build whose IPAs couldn't be shared still
       # passes, with a warning.
       - name: Share the IPAs on the website
-        if: inputs.share
+        if: ${{ inputs.share && !cancelled() && steps.package.outcome == 'success' }}
         continue-on-error: true
         env:
           SITE: ${{ vars.BUILDS_SITE || 'https://atelierstore.app' }}

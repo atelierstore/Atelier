@@ -39,7 +39,7 @@ export default {
     if (url.pathname === "/source/info") return sourceInfo(request);
     // ctx.exports has the Durable Objects this file exports, with no binding
     // to set up, in Previews too.
-    if (url.pathname === "/ota" || url.pathname.startsWith("/ota/")) return ota(request, ctx.exports.SignedApp);
+    if (url.pathname === "/ota" || url.pathname.startsWith("/ota/")) return ota(request, ctx.exports.SignedApp, withOwnBuilds(request, env, ctx));
     if (url.pathname === "/builds" || url.pathname.startsWith("/builds/")) return builds(request, env, ctx.exports.BuildApp);
     if (url.pathname === "/ocsp") return ocspRelay(request);
     if (url.pathname === "/tally") return tallyReport(request, ctx);
