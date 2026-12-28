@@ -21,14 +21,18 @@ public struct GitHubRepo: Hashable, Sendable, CustomStringConvertible {
 
 	/// The repo a source URL names, or nil when it's an ordinary source.
 	/// Only the repo's own address counts: `github.com/<owner>/<repo>`,
-	/// optionally followed by `/releases…` or `.git`. Any other GitHub path
-	/// (a raw file, say) is fetched as an AltStore source.
+	/// optionally followed by `.git` or one of its releases pages
+	/// (`/releases`, `/releases/latest`, `/releases/tag/<tag>`). Any other
+	/// GitHub path is fetched as an AltStore source: a raw file, say, or a
+	/// file in a release, as `…/releases/latest/download/source.json` is.
 	public init?(sourceURL url: URL) {
 		guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
 			host == "github.com" || host == "www.github.com"
 		else { return nil }
 		let parts = url.path.split(separator: "/").map(String.init)
-		guard parts.count == 2 || (parts.count >= 3 && parts[2].lowercased() == "releases") else { return nil }
+		guard parts.count == 2 || (parts.count >= 3 && parts[2].lowercased() == "releases" && !Self.isReleaseFile(parts)) else {
+			return nil
+		}
 		var name = parts[1]
 		if name.lowercased().hasSuffix(".git") { name = String(name.dropLast(4)) }
 		guard Self.isOwner(parts[0]), Self.isName(name) else { return nil }
@@ -41,6 +45,14 @@ public struct GitHubRepo: Hashable, Sendable, CustomStringConvertible {
 		let parts = text.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
 		guard parts.count == 2, Self.isOwner(parts[0]), Self.isName(parts[1]) else { return nil }
 		self.init(owner: parts[0], name: parts[1])
+	}
+
+	/// Whether a path under `<owner>/<repo>/releases` downloads one of a
+	/// release's files (`download/<tag>/<name>`, `latest/download/<name>`)
+	/// rather than showing a releases page.
+	private static func isReleaseFile(_ parts: [String]) -> Bool {
+		let rest = parts.dropFirst(3).map { $0.lowercased() }
+		return rest.first == "download" || rest.starts(with: ["latest", "download"])
 	}
 
 	/// GitHub user and organization names: letters, digits and single
