@@ -210,7 +210,7 @@ public struct InstallProblem: Error, Equatable, Sendable, CustomStringConvertibl
 		var problem: InstallProblem
 		switch why {
 		case .brokeOff(let detail):
-			problem = InstallProblem(message, detail: "Copying it was interrupted. Check that you're on Wi-Fi with LocalDevVPN connected, then try again.", fix: .tryAgain)
+			problem = InstallProblem(message, detail: "Copying it was interrupted. Check that you're on Wi-Fi with \(LoopbackVPN.name) connected, then try again.", fix: .tryAgain)
 			problem.technical = detail
 		case .refused(let answer):
 			problem = InstallProblem(message, detail: "iOS doesn't let Atelier copy this app's data.")

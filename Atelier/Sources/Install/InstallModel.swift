@@ -3391,7 +3391,7 @@ final class InstallModel {
 			problem.technical = "iOS doesn't let Atelier open its data: \(refused.message)"
 			return problem
 		case InstallFailure.connectionLost(let why):
-			var problem = InstallProblem(message, detail: "Putting it back was interrupted. Check that you're on Wi-Fi with LocalDevVPN connected, then try again.", fix: .tryAgain)
+			var problem = InstallProblem(message, detail: "Putting it back was interrupted. Check that you're on Wi-Fi with \(LoopbackVPN.name) connected, then try again.", fix: .tryAgain)
 			problem.technical = why
 			return problem
 		default:

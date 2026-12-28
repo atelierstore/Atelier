@@ -66,6 +66,15 @@ public struct AnisetteMachine: Sendable {
 		return readiness
 	}
 
+	/// Deletes the state, for the next sign-in through the server to make a
+	/// new machine: Apple refused this one (`AppleIDError.isMachineRefused`),
+	/// and doesn't take a machine it has refused. The note stays, as the
+	/// new one is made as the same client info.
+	public func forget() throws {
+		guard FileManager.default.fileExists(atPath: state.path) else { return }
+		try FileManager.default.removeItem(at: state)
+	}
+
 	/// Notes that the state was made as `clientInfo`: for one that came from
 	/// elsewhere, as the installer's (#152).
 	public func note(_ clientInfo: String) throws {

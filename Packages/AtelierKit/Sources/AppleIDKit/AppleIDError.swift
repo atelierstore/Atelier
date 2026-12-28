@@ -53,6 +53,12 @@ public struct AppleIDError: Error, Equatable, Sendable, CustomStringConvertible 
 	public var isTryLater: Bool { appleCode == -80045 }
 	/// Apple's "This action could not be completed. Try again." (-22421).
 	public var isTryAgain: Bool { kind == .signIn && appleCode == -22421 }
+	/// Apple refusing the anisette server's machine before it looks at the
+	/// Apple ID: "This action could not be completed due to possible
+	/// environment mismatch." (-29004), which Apple has answered most new
+	/// machines with since 22 Dec 2026, or -22410, for a machine made as
+	/// another client (`AnisetteMachine`).
+	public var isMachineRefused: Bool { kind == .signIn && (appleCode == -29004 || appleCode == -22410) }
 	/// The team has the most development certificates Apple allows.
 	public var isTooManyCertificates: Bool { kind == .developer && appleCode == 7460 }
 
@@ -161,6 +167,7 @@ public struct AppleIDError: Error, Equatable, Sendable, CustomStringConvertible 
 	public var routeFailure: AnisetteRoute.Failure {
 		if isTryLater { return .refused }
 		if isTryAgain { return .tryAgain }
+		if isMachineRefused { return .machineRefused }
 		switch kind {
 		case .cancelled, .developer, .noTeam, .tokenRefused: return .final
 		case .signIn: return isWrongPassword || isLocked ? .final : .server

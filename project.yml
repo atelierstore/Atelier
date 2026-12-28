@@ -168,8 +168,9 @@ targets:
         # The install check (#11): Atelier adds one of these schemes to each
         # app it signs, and canOpenURL answering for it shows the install
         # worked. Must match InstallCheck.schemes; iOS 27 allows 25 at most.
-        # localdevvpn shows whether LocalDevVPN is installed (#9).
-        LSApplicationQueriesSchemes: [atelier-check-1, atelier-check-2, atelier-check-3, atelier-check-4, atelier-check-5, atelier-check-6, atelier-check-7, atelier-check-8, atelier-check-9, atelier-check-10, atelier-check-11, atelier-check-12, atelier-check-13, atelier-check-14, atelier-check-15, atelier-check-16, atelier-check-17, atelier-check-18, atelier-check-19, atelier-check-20, atelier-check-21, localdevvpn]
+        # localdevvpn shows whether LocalDevVPN is installed (#9), and
+        # clashmi whether Clash Mi is, which the setup offers (#72).
+        LSApplicationQueriesSchemes: [atelier-check-1, atelier-check-2, atelier-check-3, atelier-check-4, atelier-check-5, atelier-check-6, atelier-check-7, atelier-check-8, atelier-check-9, atelier-check-10, atelier-check-11, atelier-check-12, atelier-check-13, atelier-check-14, atelier-check-15, atelier-check-16, atelier-check-17, atelier-check-18, atelier-check-19, atelier-check-20, atelier-check-21, localdevvpn, clashmi]
         # Route A (#9): pairing this iPhone advertises a pairing service on
         # the local network, and installs connect to it through LocalDevVPN.
         # Installs look up the port of iOS's own pairing service, which it

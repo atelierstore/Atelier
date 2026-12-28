@@ -222,6 +222,54 @@ final class RemotePairingPortTests: XCTestCase {
 		XCTAssertNil(RouteANetwork.Status.ready.setupProblem)
 	}
 
+	/// With another loopback VPN, the same texts name "your loopback VPN",
+	/// and an install that finds it off asks to turn it on, as Atelier
+	/// can't (#72).
+	func testAnotherLoopbackVPNIsNamedAsYours() {
+		LoopbackVPN.isLocalDevVPN = false
+		defer { LoopbackVPN.isLocalDevVPN = true }
+		XCTAssertEqual(RouteANetwork.Status.vpnOff.problem, "This needs your loopback VPN, and it isn't connected. Turn it on, then try again.")
+		XCTAssertEqual(RouteANetwork.Status.vpnOff.setupProblem, "Turn on your loopback VPN.")
+		XCTAssertEqual(
+			RouteANetwork.Status.unreachable("no answer").problem,
+			"Atelier couldn't reach iOS through your loopback VPN. Settings › Installs › Setup says what to try."
+		)
+		XCTAssertEqual(RouteANetwork.Status.noWiFi.setupProblem, "Connect to Wi-Fi. The setup only works on Wi-Fi, even with your loopback VPN connected.")
+		XCTAssertEqual(InstallFailure.connectionLost("reset").description, "The install was interrupted. Check that you're on Wi-Fi with your loopback VPN connected, then try again.")
+		XCTAssertEqual(LoopbackVPN.capitalizedName, "Your loopback VPN")
+		XCTAssertEqual(LoopbackVPN.title, "Loopback VPN")
+	}
+
+	func testLocalDevVPNKeepsItsName() {
+		XCTAssertTrue(LoopbackVPN.isLocalDevVPN, "LocalDevVPN until the app has looked")
+		XCTAssertEqual(RouteANetwork.Status.vpnOff.problem, "This needs LocalDevVPN, and it isn't connected. Open LocalDevVPN and tap Connect.")
+		XCTAssertEqual(LoopbackVPN.capitalizedName, "LocalDevVPN")
+		XCTAssertEqual(LoopbackVPN.title, "LocalDevVPN")
+	}
+
+	func testClashMiAddsAteliersProfileByItsLink() {
+		XCTAssertEqual(LoopbackVPN.clashMiAddProfile.absoluteString,
+		               "clashmi://install-config?url=https%3A%2F%2Fatelierstore.app%2Floopback.yaml&name=Atelier")
+		XCTAssertEqual(LoopbackVPN.clashMiAppStore.absoluteString, "https://apps.apple.com/app/id6744321968")
+	}
+
+	func testOnlyAVPNThatIsNotLocalDevVPNIsAnother() {
+		let wifi = RouteANetwork.Interface(name: "en0", address: "192.168.1.20")
+		let localDevVPN = RouteANetwork.Interface(name: "utun4", address: "10.7.1.1")
+		let clashMi = RouteANetwork.Interface(name: "utun5", address: "198.18.0.1")
+		XCTAssertTrue(RouteANetwork.hasOtherVPN(among: [wifi, clashMi]))
+		XCTAssertFalse(RouteANetwork.hasOtherVPN(among: [wifi, localDevVPN]))
+		XCTAssertFalse(RouteANetwork.hasOtherVPN(among: [wifi]))
+	}
+
+	/// The setup's step 2, not its check, says when the VPN connected
+	/// isn't a loopback.
+	func testAVPNThatDoesNotHandConnectionsBackIsNotALoopback() {
+		XCTAssertTrue(RouteANetwork.Status.unreachable(RouteANetwork.Probe.notHandedBack).isNotALoopback)
+		XCTAssertFalse(RouteANetwork.Status.unreachable("no answer").isNotALoopback)
+		XCTAssertFalse(RouteANetwork.Status.vpnOff.isNotALoopback)
+	}
+
 	// MARK: Addresses
 
 	func testReadsAnIPv4AddressAsNetServiceGivesIt() {

@@ -2,7 +2,7 @@ import InstallKit
 import SwiftUI
 
 /// Settings › Installs › Setup (#9): route A's one-time setup as three steps
-/// that always show (pair this iPhone, enable the local VPN, wrap up), each
+/// that always show (pair this iPhone, enable the loopback VPN, wrap up), each
 /// a card like the pairing Live Activity's (#54, the mockup of 23 Oct
 /// 2026). Atelier installs out of the box without it; it's what lets Atelier
 /// install in the background (29 Oct 2026). The first step not done is
@@ -27,7 +27,6 @@ struct InstallSetupView: View {
 	@State private var confirmingRemoval = false
 	@State private var showingLog = false
 	@Environment(\.scenePhase) private var scenePhase
-	@Environment(\.openURL) private var openURL
 
 	enum Step: Int, CaseIterable {
 		case pair = 1, vpn, check
@@ -74,7 +73,7 @@ struct InstallSetupView: View {
 		}
 		.refreshable { await setup.refresh() }
 		.onChange(of: pairing.status) { Task { await setup.refresh() } }
-		// Back from LocalDevVPN, the App Store or Settings.
+		// Back from the loopback VPN's app, the App Store or Settings.
 		.onChange(of: scenePhase) { _, phase in
 			if phase == .active {
 				SetupLiveActivity.shared.state = liveActivityState
@@ -90,13 +89,14 @@ struct InstallSetupView: View {
 	// MARK: Steps
 
 	/// The check is done only once the steps before it are: the install
-	/// service answers with no pairing, which isn't set up. LocalDevVPN
-	/// stands on its own. Step 3 then waits for automatic updates' answer,
-	/// unless they're on.
+	/// service answers with no pairing, which isn't set up. The loopback VPN
+	/// stands on its own: any VPN connected that hands connections back,
+	/// LocalDevVPN or another (#72). Step 3 then waits for automatic
+	/// updates' answer, unless they're on.
 	private func isDone(_ step: Step) -> Bool {
 		switch step {
 		case .pair: setup.isPaired && !pairing.isActive
-		case .vpn: setup.isVPNInstalled && vpnOK == true
+		case .vpn: vpnOK == true
 		case .check: isDone(.pair) && isDone(.vpn) && setup.network == .ready && autoUpdatesAnswered
 		}
 	}
@@ -112,7 +112,7 @@ struct InstallSetupView: View {
 		Step.allCases.first { !isDone($0) } ?? .check
 	}
 
-	/// Set up, but this step has stopped working, such as LocalDevVPN
+	/// Set up, but this step has stopped working, such as the loopback VPN
 	/// disconnecting.
 	private func needsAttention(_ step: Step) -> Bool {
 		setup.isSetUp && step == current && !isDone(step)
@@ -174,7 +174,7 @@ struct InstallSetupView: View {
 	private func doneTitle(_ step: Step) -> String {
 		switch step {
 		case .pair: "\(ThisDevice.name) paired"
-		case .vpn: "LocalDevVPN connected"
+		case .vpn: "\(LoopbackVPN.title) connected"
 		case .check: "Ready to install"
 		}
 	}
@@ -182,7 +182,7 @@ struct InstallSetupView: View {
 	/// A step after the current one, greyed.
 	private func laterCard(_ step: Step) -> some View {
 		VStack(alignment: .leading, spacing: 8) {
-			Label(step == .vpn ? "Connect LocalDevVPN" : "Wrapping up", systemImage: symbol(step))
+			Label(step == .vpn ? "Connect \(LoopbackVPN.name)" : "Wrapping up", systemImage: symbol(step))
 				.font(.footnote.weight(.semibold))
 			Text(step == .vpn ? "After pairing" : "After the local VPN")
 				.font(.subheadline)
@@ -354,9 +354,12 @@ struct InstallSetupView: View {
 		switch step {
 		case .pair:
 			pairDetails
-		case .vpn:
+		case .vpn where setup.namesLocalDevVPN:
 			Text("LocalDevVPN is connected. It switches back to Atelier by itself when an install needs it.")
 			Button("Open LocalDevVPN") { Task { _ = await setup.openLocalDevVPN() } }
+		case .vpn:
+			// Atelier can't open another VPN's app, nor connect it.
+			Text("Your loopback VPN is connected. Atelier can't turn it on by itself, so when it's off, turn it on in its app. Until then, Atelier can still install apps, but can't install updates on its own.")
 		case .check:
 			checkRow("Wi-Fi", ok: wifiOK, value: wifiText)
 			checkRow("iOS install service", ok: serviceOK, value: serviceText)
@@ -372,30 +375,86 @@ struct InstallSetupView: View {
 			return "Everything answers. On Wi-Fi, Atelier downloads your updates ahead, so Update only signs and installs them. To have it install them by itself, turn on Install updates automatically in Settings › Updates."
 		}
 		if autoUpdateWhileCharging {
-			return "Everything answers. Atelier installs your updates by itself while this \(ThisDevice.name) charges, on Wi-Fi with LocalDevVPN connected. Settings › Updates has the switch."
+			return "Everything answers. Atelier installs your updates by itself while this \(ThisDevice.name) charges, on Wi-Fi with \(LoopbackVPN.name) connected. Settings › Updates has the switch."
 		}
-		return "Everything answers. Atelier installs your updates by itself, in the background, on Wi-Fi with LocalDevVPN connected. Settings › Updates has the switch."
+		return "Everything answers. Atelier installs your updates by itself, in the background, on Wi-Fi with \(LoopbackVPN.name) connected. Settings › Updates has the switch."
 	}
 
 	// MARK: Step 2
 
+	/// With LocalDevVPN, Connect opens it, and it switches back. Without
+	/// it, the card offers Clash Mi: Get Clash Mi, then Add Profile,
+	/// which opens Clash Mi's Add Profile screen with Atelier's
+	/// profile, as the Get LocalDevVPN card did before LocalDevVPN left the
+	/// App Store on 10 Dec. Any other loopback VPN the user turns on in its
+	/// own app, and Check Again looks (the mockups of 27 Dec 2026, #72).
 	@ViewBuilder
 	private var vpnCard: some View {
-		if !setup.isVPNInstalled {
-			cardTop("Connect LocalDevVPN", symbol: "shield", tint: .blue, status: "Step 1 of 2")
-			cardText("Get LocalDevVPN from the App Store", "then come back here and tap Connect")
-			Text("LocalDevVPN is a free App Store app. It lets Atelier reach iOS's install service on this \(ThisDevice.name), without sending anything off it.")
+		if setup.network?.isNotALoopback == true, setup.hasClashMi {
+			// Most likely Clash Mi on another profile.
+			cardTop("Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not a loopback")
+			cardText("Switch to the loopback profile", "The VPN that's connected doesn't hand Atelier's connection back to this \(ThisDevice.name). In Clash Mi, choose the Atelier profile and connect it, then come back here.")
+			ProgressView(value: 0)
+				.tint(.orange)
+			cardButtons {
+				Button("Add Profile") { setup.addClashMiProfile() }
+					.buttonStyle(CardButtonStyle(fill: .orange))
+				tryAgainButton(fill: CardButtonStyle.grey, title: "Check Again")
+			}
+			checkedAt
+		} else if setup.network?.isNotALoopback == true {
+			cardTop("Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not a loopback")
+			cardText("Switch to your loopback VPN", "The VPN that's connected doesn't hand Atelier's connection back to this \(ThisDevice.name). Connect your loopback VPN instead, or in Clash Mi pick the loopback profile, then come back here.")
+			ProgressView(value: 0)
+				.tint(.orange)
+			checkAgain(fill: .orange)
+		} else if !setup.namesLocalDevVPN, needsAttention(.vpn) {
+			cardTop("Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected")
+			Text("Your loopback VPN isn't connected, so Atelier can't reach iOS's install service. Until it is, Atelier can still install apps, but can't install updates on its own.")
+				.font(.subheadline)
+			ProgressView(value: 0)
+				.tint(.orange)
+			checkAgain(fill: .orange)
+		} else if !setup.namesLocalDevVPN, !setup.hasClashMi {
+			// The screen checks again when Atelier comes back, so someone
+			// who turns on another loopback VPN needs no button here.
+			cardTop("Connect a loopback VPN", symbol: "shield", tint: .blue, status: "Step 1 of 2")
+			cardText("Get Clash Mi from the App Store", "then come back here and tap Add Profile")
+			Text("Clash Mi is free, and Atelier's profile makes it a loopback VPN. Already have one, such as LocalDevVPN? Turn it on and come back here. Had LocalDevVPN before? It's in your App Store purchases.")
 				.font(.footnote)
 				.foregroundStyle(.secondary)
 			ProgressView(value: 1, total: 2)
 				.tint(.blue)
-			HStack(spacing: 10) {
-				Button("Get LocalDevVPN") { openURL(RouteASetup.localDevVPNAppStore) }
+			cardButtons {
+				Button("Get Clash Mi") { setup.getClashMi() }
 					.buttonStyle(CardButtonStyle(fill: .blue))
-				Button("Connect") {}
+				Button("Add Profile") {}
 					.buttonStyle(CardButtonStyle(fill: CardButtonStyle.grey))
 					.disabled(true)
 			}
+		} else if !setup.namesLocalDevVPN {
+			cardTop("Connect a loopback VPN", symbol: "shield", tint: .blue, status: "Step 2 of 2")
+			cardText("Tap Add Profile", "In Clash Mi, tap Add, choose the Atelier profile and connect it, then come back here.")
+			// Clash Mi sometimes opens without its Add Profile screen when it
+			// wasn't running, most likely as the link comes while it starts
+			// (28 Dec 2026). Atelier can't tell, so once it has opened the
+			// link, it says to tap again.
+			if setup.hasOpenedClashMiProfile {
+				Text("Clash Mi opened without asking to add it? Tap Add Profile again.")
+					.font(.footnote)
+			} else {
+				Text("Using LocalDevVPN or another loopback VPN instead? Turn it on, then come back here.")
+					.font(.footnote)
+					.foregroundStyle(.secondary)
+			}
+			ProgressView(value: 2, total: 2)
+				.tint(.blue)
+			cardButtons {
+				Button("Add Profile") { setup.addClashMiProfile() }
+					.buttonStyle(CardButtonStyle(fill: .blue))
+				tryAgainButton(fill: CardButtonStyle.grey, title: "Check Again")
+			}
+			checkedAt
 		} else if needsAttention(.vpn) {
 			cardTop("LocalDevVPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected")
 			Text("LocalDevVPN isn't connected, so Atelier can't reach iOS's install service. Until it is, Atelier can still install apps, but can't install updates on its own.")
@@ -457,7 +516,7 @@ struct InstallSetupView: View {
 		cardTop("Wrapping up", symbol: "arrow.triangle.2.circlepath", tint: .blue, status: "Step 2 of 2")
 		VStack(alignment: .leading, spacing: 9) {
 			StatusPill(title: "Recommended", symbol: "checkmark", color: .green)
-			cardText("Install updates automatically", "Atelier installs your apps' updates by itself, in the background, as the App Store does, on Wi-Fi with LocalDevVPN connected.")
+			cardText("Install updates automatically", "Atelier installs your apps' updates by itself, in the background, as the App Store does, on Wi-Fi with \(LoopbackVPN.name) connected.")
 		}
 		VStack(alignment: .leading, spacing: 9) {
 			ForEach(autoUpdateGains, id: \.self) { gain in
@@ -508,24 +567,22 @@ struct InstallSetupView: View {
 					.buttonStyle(CardButtonStyle(fill: .orange))
 				tryAgainButton(fill: CardButtonStyle.grey)
 			}
-		case .reconnectVPN:
+		case .reconnectVPN where setup.namesLocalDevVPN:
 			HStack(spacing: 10) {
 				Button("Open LocalDevVPN") { setup.openLocalDevVPNApp() }
 					.buttonStyle(CardButtonStyle(fill: .orange))
 				tryAgainButton(fill: CardButtonStyle.grey)
 			}
+		case .reconnectVPN:
+			// Another VPN's app Atelier can't open.
+			tryAgainButton(fill: .orange)
 		}
-		if let checkedAt = setup.checkedAgainAt, !setup.isCheckingAgain {
-			Text("Checked at \(checkedAt.formatted(date: .omitted, time: .shortened))")
-				.font(.footnote)
-				.foregroundStyle(.secondary)
-				.frame(maxWidth: .infinity)
-		}
+		checkedAt
 		explanation(fix == .reconnectVPN ? "Still no answer? Restart this \(ThisDevice.name). \(Self.meanwhile)" : Self.meanwhile)
 	}
 
 	/// Checks again, looking longer for where the service went.
-	private func tryAgainButton(fill: Color) -> some View {
+	private func tryAgainButton(fill: Color, title: String = "Try Again") -> some View {
 		Button {
 			Task { await setup.checkAgain() }
 		} label: {
@@ -535,23 +592,54 @@ struct InstallSetupView: View {
 					Text("Checking…")
 				}
 			} else {
-				Text("Try Again")
+				Text(title)
 			}
 		}
 		.buttonStyle(CardButtonStyle(fill: fill))
 		.disabled(setup.isCheckingAgain)
 	}
 
+	/// A card's two buttons side by side, or one above the other when the
+	/// text is too large for both on a line, so neither title is cut off,
+	/// as "Check Again" would be at the largest sizes.
+	private func cardButtons<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
+		ViewThatFits(in: .horizontal) {
+			HStack(spacing: 10, content: content)
+			VStack(spacing: 10, content: content)
+		}
+	}
+
+	/// Step 2's button with another loopback VPN, which Atelier can't
+	/// connect: the screen also checks by itself when Atelier comes back
+	/// and when the network changes.
+	@ViewBuilder
+	private func checkAgain(fill: Color) -> some View {
+		tryAgainButton(fill: fill, title: "Check Again")
+		checkedAt
+	}
+
+	/// When Try Again or Check Again last finished, so a tap that changes
+	/// nothing still shows that it ran.
+	@ViewBuilder
+	private var checkedAt: some View {
+		if let checkedAt = setup.checkedAgainAt, !setup.isCheckingAgain {
+			Text("Checked at \(checkedAt.formatted(date: .omitted, time: .shortened))")
+				.font(.footnote)
+				.foregroundStyle(.secondary)
+				.frame(maxWidth: .infinity)
+		}
+	}
+
 	/// What still works while the install service doesn't answer, in the
 	/// words the maintainer asked for over "installs as it does out of the box" (1 Nov
-	/// 2026), as on the LocalDevVPN card, Remove Setup and Settings › Installs.
+	/// 2026), as on the loopback VPN's card, Remove Setup and Settings › Installs.
 	private static let meanwhile = "Until it answers, Atelier can still install apps, but can't install updates on its own."
 
 	private static func headline(_ fix: RouteANetwork.ServiceFix) -> String {
 		switch fix {
 		case .restart: "Try again, then restart this \(ThisDevice.name)"
 		case .allowLocalNetwork: "Turn on Local Network for Atelier"
-		case .reconnectVPN: "Reconnect LocalDevVPN"
+		case .reconnectVPN: "Reconnect \(LoopbackVPN.name)"
 		}
 	}
 
@@ -561,8 +649,10 @@ struct InstallSetupView: View {
 			"iOS's install service isn't answering, and Atelier couldn't find it on another port. Restarting the \(ThisDevice.name) starts it again. Then come back here."
 		case .allowLocalNetwork:
 			"iOS's install service isn't answering where it was, and without Local Network Atelier can't look for it elsewhere. Turn it on in Settings, then come back here."
-		case .reconnectVPN:
+		case .reconnectVPN where LoopbackVPN.isLocalDevVPN:
 			"Nothing answered Atelier's connection, so LocalDevVPN may not be passing it. In LocalDevVPN, tap Disconnect, then Connect, then come back here."
+		case .reconnectVPN:
+			"Nothing answered Atelier's connection, so your loopback VPN may not be passing it. Turn it off and on again, then come back here."
 		}
 	}
 
@@ -571,7 +661,8 @@ struct InstallSetupView: View {
 		switch fix {
 		case .restart: "Come back to Atelier and tap Try Again"
 		case .allowLocalNetwork: "In Settings, then come back to Atelier"
-		case .reconnectVPN: "In LocalDevVPN, tap Disconnect, then Connect"
+		case .reconnectVPN where LoopbackVPN.isLocalDevVPN: "In LocalDevVPN, tap Disconnect, then Connect"
+		case .reconnectVPN: "Turn your loopback VPN off and on again"
 		}
 	}
 
@@ -591,17 +682,33 @@ struct InstallSetupView: View {
 
 	/// Steps 2 and 3 while they wait on the user in the first setup, for
 	/// SetupLiveActivity; nil otherwise. Pairing has its own. Once the check
-	/// has passed, a step that stops working, such as LocalDevVPN
+	/// has passed, a step that stops working, such as the loopback VPN
 	/// disconnecting, gets none: the Setup row says so (1 Nov 2026).
 	private var liveActivityState: SetupLiveActivity.State? {
 		guard !setup.hasPassedCheck, !isDone(current) else { return nil }
 		switch current {
 		case .pair:
 			return nil
-		case .vpn where !setup.isVPNInstalled:
-			return .init(title: "LocalDevVPN", symbol: "shield", tint: .blue, status: "Step 1 of 2",
-			             headline: "Get LocalDevVPN from the App Store", detail: "then come back to Atelier and tap Connect",
+		case .vpn where setup.network?.isNotALoopback == true && setup.hasClashMi:
+			return .init(title: "Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not a loopback",
+			             headline: "Switch to the loopback profile", detail: "In Clash Mi, choose the Atelier profile, then come back to Atelier",
+			             progress: 0, compact: "!")
+		case .vpn where setup.network?.isNotALoopback == true:
+			return .init(title: "Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not a loopback",
+			             headline: "Switch to your loopback VPN", detail: "then come back to Atelier",
+			             progress: 0, compact: "!")
+		case .vpn where !setup.namesLocalDevVPN && needsAttention(.vpn):
+			return .init(title: "Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected",
+			             headline: "Your loopback VPN isn't connected", detail: "Turn it on, then come back to Atelier",
+			             progress: 0, compact: "Off")
+		case .vpn where !setup.namesLocalDevVPN && !setup.hasClashMi:
+			return .init(title: "Loopback VPN", symbol: "shield", tint: .blue, status: "Step 1 of 2",
+			             headline: "Get Clash Mi from the App Store", detail: "then come back to Atelier",
 			             progress: 0.5, compact: "1/2")
+		case .vpn where !setup.namesLocalDevVPN:
+			return .init(title: "Loopback VPN", symbol: "shield", tint: .blue, status: "Step 2 of 2",
+			             headline: "Tap Add Profile", detail: "In Clash Mi, tap Add, choose it and connect, then come back to Atelier",
+			             progress: 1, compact: "2/2")
 		case .vpn where needsAttention(.vpn):
 			return .init(title: "LocalDevVPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected",
 			             headline: "LocalDevVPN isn't connected", detail: "Come back to Atelier and tap Connect",
@@ -618,7 +725,7 @@ struct InstallSetupView: View {
 			case .noWiFi:
 				headline = "Wi-Fi isn't connected"
 			case .vpnOff:
-				headline = "LocalDevVPN isn't connected"
+				headline = "\(LoopbackVPN.capitalizedName) isn't connected"
 			case .unreachable, .ready:
 				// The card's headline, and what to do away from Atelier.
 				if let fix = setup.serviceFix {
@@ -634,9 +741,10 @@ struct InstallSetupView: View {
 	// Each check depends on the one before: RouteANetwork stops at the first
 	// that fails, so the later ones are unknown (nil) then.
 
+	/// A VPN connected that isn't a loopback doesn't count (#72).
 	private var vpnOK: Bool? {
 		guard let network = setup.network else { return nil }
-		return network != .vpnOff
+		return network != .vpnOff && !network.isNotALoopback
 	}
 
 	private var wifiOK: Bool? {
@@ -716,14 +824,24 @@ enum InstallSetup {
 		return gains
 	}
 
-	static let intro = "Atelier already installs your apps. Once this one-time setup is done, on Wi-Fi with LocalDevVPN connected, it can also install in the background and keep apps' data when it signs them again."
+	static var intro: String {
+		"Atelier already installs your apps. Once this one-time setup is done, on Wi-Fi with \(LoopbackVPN.name) connected, it can also install in the background and keep apps' data when it signs them again."
+	}
 
-	/// Once set up, while a step doesn't pass, such as LocalDevVPN
+	/// Under Settings › Installs and Get Ready's setup card: what it takes.
+	/// Without LocalDevVPN, the setup offers Clash Mi (#72).
+	static var needs: String {
+		LoopbackVPN.isLocalDevVPN
+			? "A few minutes, once. It needs LocalDevVPN, a free App Store app, and works on Wi-Fi."
+			: "A few minutes, once. It needs a loopback VPN, such as Clash Mi, free on the App Store, and works on Wi-Fi."
+	}
+
+	/// Once set up, while a step doesn't pass, such as the loopback VPN
 	/// disconnecting: the step's card says which.
 	static var setUp: String {
 		keepsInstalling
-			? "On Wi-Fi with LocalDevVPN connected, Atelier can update your apps by itself in the background, keep installing when you leave it, and keep apps' data when it signs them again."
-			: "On Wi-Fi with LocalDevVPN connected, Atelier can update your apps by itself in the background and keep apps' data when it signs them again."
+			? "On Wi-Fi with \(LoopbackVPN.name) connected, Atelier can update your apps by itself in the background, keep installing when you leave it, and keep apps' data when it signs them again."
+			: "On Wi-Fi with \(LoopbackVPN.name) connected, Atelier can update your apps by itself in the background and keep apps' data when it signs them again."
 	}
 
 	/// Once every step passes.
@@ -815,6 +933,8 @@ private struct CardButtonStyle: ButtonStyle {
 			.minimumScaleFactor(0.8)
 			.font(.subheadline.weight(.semibold))
 			.foregroundStyle(isEnabled ? Color.white : Color.secondary)
+			// Room at the edges, so no title touches them (28 Dec 2026).
+			.padding(.horizontal, 14)
 			.frame(maxWidth: .infinity)
 			.padding(.vertical, 11)
 			.background(fill.opacity(configuration.isPressed ? 0.7 : 1), in: .rect(cornerRadius: 14))

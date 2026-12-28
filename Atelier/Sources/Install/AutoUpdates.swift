@@ -42,7 +42,9 @@ enum AutoUpdates {
 	}
 
 	/// What the setting does, under it in Settings › Updates.
-	static let explanation = "Atelier checks your sources from time to time and installs updates by itself, in the background, when you're on Wi-Fi and LocalDevVPN is connected."
+	static var explanation: String {
+		"Atelier checks your sources from time to time and installs updates by itself, in the background, when you're on Wi-Fi and \(LoopbackVPN.name) is connected."
+	}
 
 	/// Turns Install updates automatically on or off, from Settings ›
 	/// Updates or the setup's Turn On Automatic Updates, while the iPhone
