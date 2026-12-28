@@ -287,6 +287,14 @@ final class CheckupTests: XCTestCase {
 		XCTAssertEqual(checkup.attention?.state, .notice)
 	}
 
+	/// Another loopback VPN than LocalDevVPN, such as Clash Mi's (#72).
+	func testSetupWithAnotherLoopbackVPNOff() throws {
+		LoopbackVPN.isLocalDevVPN = false
+		defer { LoopbackVPN.isLocalDevVPN = true }
+		let checkup = Checkup(facts(certificate: try stored("enterprise.mobileprovision"), setup: .checked(.vpnOff), sources: [added]), for: .settings)
+		XCTAssertEqual(try item(.setup, in: checkup).value, "Loopback VPN off")
+	}
+
 	func testAProblemComesBeforeTheSetup() throws {
 		let revoked = try stored("enterprise.mobileprovision", revocation: .revoked(at: nil))
 		let checkup = Checkup(facts(certificate: revoked, setup: .checked(.noWiFi), sources: [added]), for: .settings)

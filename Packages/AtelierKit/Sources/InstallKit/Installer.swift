@@ -77,7 +77,7 @@ public enum InstallFailure: Error, Equatable, CustomStringConvertible {
 		case .notStarted: return "The install didn't start. Try again, and tap Install when iOS asks."
 		case .downloadFailed: return "The install stopped partway. Keep Atelier open and try again."
 		case .notInstalled: return "The app wasn't installed. Your certificate may not be registered for this \(device), or the app may need a newer iOS."
-		case .connectionLost: return "The install was interrupted. Check that you're on Wi-Fi with LocalDevVPN connected, then try again."
+		case .connectionLost: return "The install was interrupted. Check that you're on Wi-Fi with \(LoopbackVPN.name) connected, then try again."
 		case .rejected(let why): return Self.refusal(why)
 		case .deviceNotInProfile: return "Your certificate isn't registered for this \(device), so apps signed with it won't open here. Import one that is."
 		case .dataNotCopied(let why): return "Couldn't copy the app's data, so it wasn't deleted: \(why)"

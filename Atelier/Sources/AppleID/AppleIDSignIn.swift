@@ -251,7 +251,7 @@ final class AppleIDSignIn {
 			}
 		} catch {
 			note("register: couldn't read the UDID: \(error)")
-			throw Stop.failed("Atelier couldn't read this \(ThisDevice.name)'s UDID, which Apple registers it with. Connect LocalDevVPN on Wi-Fi, then try again.")
+			throw Stop.failed("Atelier couldn't read this \(ThisDevice.name)'s UDID, which Apple registers it with. Connect \(LoopbackVPN.name) on Wi-Fi, then try again.")
 		}
 		let signedIn = try await signInToApple(email: email, password: password)
 		try checkCancelled()

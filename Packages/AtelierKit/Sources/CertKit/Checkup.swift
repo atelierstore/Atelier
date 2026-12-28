@@ -480,7 +480,8 @@ extension Checkup {
 		case .checked(.ready):
 			return Item(kind: .setup, state: .ok, title: title, value: "Finished", summary: "Finished")
 		case .checked(.vpnOff):
-			return Item(kind: .setup, state: .notice, title: title, value: "LocalDevVPN off", summary: "LocalDevVPN off")
+			let off = "\(LoopbackVPN.title) off"
+			return Item(kind: .setup, state: .notice, title: title, value: off, summary: off)
 		case .checked(.noWiFi):
 			return Item(kind: .setup, state: .notice, title: title, value: "No Wi-Fi", summary: "No Wi-Fi")
 		case .checked(.unreachable):

@@ -6,7 +6,7 @@ import Observation
 import UIKit
 import UniformTypeIdentifiers
 
-/// Route A's setup (#9): the pairing file, LocalDevVPN and Wi-Fi, for
+/// Route A's setup (#9): the pairing file, a loopback VPN and Wi-Fi, for
 /// Settings › Installs › Setup and for the installer `InstallModel` uses.
 @MainActor
 @Observable
@@ -32,9 +32,6 @@ final class RouteASetup {
 	/// answer (Bool): Turn On Automatic Updates or Not Now. It's asked once,
 	/// while they're off (3 Nov 2026).
 	static let autoUpdatesAskedKey = "setupAutoUpdatesAsked"
-	/// LocalDevVPN on the App Store, the listing SideStore, StikDebug and
-	/// Feather link to.
-	static let localDevVPNAppStore = URL(string: "https://apps.apple.com/app/id6755608044")!
 
 	private(set) var pairingSavedAt: Date?
 	/// As of the last `refresh`; nil before the first.
@@ -53,8 +50,22 @@ final class RouteASetup {
 	/// `udid` is the only device the profile Atelier was installed with
 	/// lists, as nothing has read it here and none came with this copy.
 	var udidFromProfile: Bool { notedUDID == nil && udid != nil }
-	/// As of launch, the last `refresh` or Atelier last coming to the front.
-	private(set) var isVPNInstalled = false
+	/// Whether LocalDevVPN is installed, as of launch, the last `refresh` or
+	/// Atelier last coming to the front. Atelier can connect it, as it
+	/// switches back by itself; any other loopback VPN the user connects
+	/// (#72).
+	private(set) var hasLocalDevVPN = false
+	/// Whether Clash Mi is installed, as `hasLocalDevVPN` is read: then the
+	/// setup offers to add Atelier's loopback profile to it, rather than
+	/// to get it (the mockup of 27 Dec 2026).
+	private(set) var hasClashMi = false
+	/// Whether Add Profile has opened Clash Mi since launch: then the setup
+	/// says to tap it again if Clash Mi didn't ask to add the profile.
+	private(set) var hasOpenedClashMiProfile = false
+	/// Whether Atelier's text names LocalDevVPN (`LoopbackVPN`): it's
+	/// installed, and no other VPN is connected instead. Kept here too, so
+	/// the screens that read it follow it.
+	private(set) var namesLocalDevVPN = true
 	/// Why the last import failed.
 	var importProblem: String?
 
@@ -85,21 +96,27 @@ final class RouteASetup {
 		// and background update runs ask isSetUp without Settings ever
 		// opening. Until then it read false, so no install got the
 		// system's bar or kept its secrets for a locked iPhone (#72).
-		isVPNInstalled = Self.vpnAppInstalled
+		hasLocalDevVPN = Self.localDevVPNInstalled
+		hasClashMi = Self.clashMiInstalled
+		nameLoopbackVPN()
 		PhonePairing.shared.onPaired = { [weak self] in self?.pairingChanged() }
 	}
 
 	var isPaired: Bool { pairingSavedAt != nil }
-	/// Paired and LocalDevVPN installed: the setup is finished, and installs
-	/// go through route A whenever it can install.
-	var isSetUp: Bool { isPaired && isVPNInstalled }
+	/// Paired, with LocalDevVPN installed or a loopback VPN that has passed
+	/// the check once, as StikDebug counts it: the setup is finished, and
+	/// installs go through route A whenever it can install. Until 27 Dec
+	/// 2026 only LocalDevVPN counted, which left the App Store on 10 Dec
+	/// (#72).
+	var isSetUp: Bool { isPaired && (hasLocalDevVPN || hasPassedCheck) }
 
-	/// Re-reads the pairing file and checks LocalDevVPN, Wi-Fi and the
+	/// Re-reads the pairing file and checks the loopback VPN, Wi-Fi and the
 	/// install service, looking up its port for up to `seconds` when it
 	/// doesn't answer.
 	func refresh(lookingFor seconds: TimeInterval = 3) async {
 		pairingChanged()
-		isVPNInstalled = Self.vpnAppInstalled
+		hasLocalDevVPN = Self.localDevVPNInstalled
+		hasClashMi = Self.clashMiInstalled
 		network = await Self.networkStatus(lookingFor: seconds)
 		notePassedCheck()
 		if isPaired, network == .ready,
@@ -120,8 +137,8 @@ final class RouteASetup {
 		checkedAgainAt = .now
 	}
 
-	/// Refreshes whenever the network changes, such as Wi-Fi or LocalDevVPN
-	/// coming back, until the calling task is cancelled. The screen's check
+	/// Refreshes whenever the network changes, such as Wi-Fi or the loopback
+	/// VPN coming back, until the calling task is cancelled. The screen's check
 	/// otherwise kept the reading from before Wi-Fi had rejoined.
 	func watchNetwork() async {
 		let monitor = NWPathMonitor()
@@ -142,14 +159,32 @@ final class RouteASetup {
 		pairingSavedAt = store.flatMap { $0.exists ? $0.savedAt ?? .now : nil }
 	}
 
-	/// Checks again whether LocalDevVPN is installed, as when Atelier comes
-	/// to the front: it may have been installed or deleted meanwhile.
-	func checkVPNInstalled() {
-		isVPNInstalled = Self.vpnAppInstalled
+	/// Checks again whether LocalDevVPN and Clash Mi are installed, as when
+	/// Atelier comes to the front: either may have been installed or
+	/// deleted meanwhile.
+	func checkVPNApps() {
+		hasLocalDevVPN = Self.localDevVPNInstalled
+		hasClashMi = Self.clashMiInstalled
+		nameLoopbackVPN()
 	}
 
-	private static var vpnAppInstalled: Bool {
+	/// Names LocalDevVPN while it's installed and no other VPN is connected
+	/// instead; "your loopback VPN" otherwise (#72). It follows what
+	/// Atelier does: with nothing connected, an install opens LocalDevVPN
+	/// when it's there.
+	private func nameLoopbackVPN(among interfaces: [RouteANetwork.Interface] = RouteANetwork.interfaces()) {
+		let names = hasLocalDevVPN && !RouteANetwork.hasOtherVPN(among: interfaces)
+		LoopbackVPN.isLocalDevVPN = names
+		if namesLocalDevVPN != names { namesLocalDevVPN = names }
+	}
+
+	private static var localDevVPNInstalled: Bool {
 		vpnURL.map { UIApplication.shared.canOpenURL($0) } ?? false
+	}
+
+	/// Needs `clashmi` in LSApplicationQueriesSchemes, as `localdevvpn` is.
+	private static var clashMiInstalled: Bool {
+		clashMiURL.map { UIApplication.shared.canOpenURL($0) } ?? false
 	}
 
 	// MARK: The pairing file
@@ -234,7 +269,8 @@ final class RouteASetup {
 	@ObservationIgnored private var readingDeveloperMode = 0
 	private(set) var developerMode: Bool? = UserDefaults.standard.object(forKey: RouteASetup.developerModeKey) as? Bool
 
-	/// Reads Developer Mode through LocalDevVPN and logs it when it changes.
+	/// Reads Developer Mode through the loopback VPN and logs it when it
+	/// changes.
 	/// Reads the UDID through the same tunnel, so the certificate notes can
 	/// check the profile once the setup is finished, before any install
 	/// (#45).
@@ -243,7 +279,7 @@ final class RouteASetup {
 			PhonePairing.shared.note("Couldn't read Developer Mode: the pairing file can't be read")
 			return
 		}
-		PhonePairing.shared.note("Reading Developer Mode over LocalDevVPN…")
+		PhonePairing.shared.note("Reading Developer Mode over \(LoopbackVPN.name)…")
 		// The tunnel calls block with no timeout of their own; say so in the
 		// log if one hangs.
 		readingDeveloperMode += 1
@@ -300,6 +336,23 @@ final class RouteASetup {
 		UIApplication.shared.open(url)
 	}
 
+	// MARK: Clash Mi
+
+	private static let clashMiURL = URL(string: "clashmi://")
+
+	/// Opens Clash Mi's App Store page.
+	func getClashMi() {
+		UIApplication.shared.open(LoopbackVPN.clashMiAppStore)
+	}
+
+	/// Opens Clash Mi's Add Profile screen with Atelier's loopback profile
+	/// filled in. Clash Mi doesn't switch back; the screen checks again
+	/// when Atelier comes to the front.
+	func addClashMiProfile() {
+		UIApplication.shared.open(LoopbackVPN.clashMiAddProfile)
+		hasOpenedClashMiProfile = true
+	}
+
 	/// Opens Atelier's own page in Settings, which has its Local Network
 	/// switch.
 	func openOwnSettings() {
@@ -316,8 +369,12 @@ final class RouteASetup {
 	}
 
 	static func networkStatus(lookingFor seconds: TimeInterval = 3) async -> RouteANetwork.Status {
-		await RouteANetwork.status(interfaces: RouteANetwork.interfaces()) {
+		let interfaces = RouteANetwork.interfaces()
+		shared.nameLoopbackVPN(among: interfaces)
+		return await RouteANetwork.status(interfaces: interfaces) {
 			await shared.probeService(lookingFor: seconds)
+		} loopback: {
+			await loopsBack()
 		}
 	}
 
@@ -358,11 +415,11 @@ final class RouteASetup {
 	/// the check first. Picking `refused` with Local Network off for Atelier
 	/// shows the Local Network fix for real.
 	enum TestFailure: String, CaseIterable {
-		/// Port 1 through LocalDevVPN, where nothing listens, so the iPhone
-		/// refuses, as when its pairing service has moved or stopped.
+		/// Port 1 through the loopback VPN, where nothing listens, so the
+		/// iPhone refuses, as when its pairing service has moved or stopped.
 		case refused
 		/// 192.0.2.1, an address kept for documentation that nothing answers
-		/// on, as when LocalDevVPN doesn't pass the connection.
+		/// on, as when the loopback VPN doesn't pass the connection.
 		case noAnswer
 
 		var title: String {
@@ -431,6 +488,83 @@ final class RouteASetup {
 			}
 			connection.start(queue: queue)
 			queue.asyncAfter(deadline: .now() + timeout) { finish(.failed("no answer")) }
+		}
+	}
+
+	/// Whether a TCP connection to 10.7.0.1 comes back to Atelier: a
+	/// listener of its own takes it, and the bytes sent arrive. Only a
+	/// loopback VPN hands it back. A VPN that takes connections itself, such
+	/// as a proxy's without a loopback rule, answers for any address and
+	/// never brings one back (#72). StikDebug and BariStore check the same
+	/// way, with LocalDevVPN and Clash Mi.
+	nonisolated private static func loopsBack(timeout: TimeInterval = 1) async -> Bool {
+		await withCheckedContinuation { continuation in
+			let queue = DispatchQueue(label: "com.atelier.app.routeA.loopback")
+			guard let listener = try? NWListener(using: .tcp) else {
+				continuation.resume(returning: false)
+				return
+			}
+			let word = Data("Atelier \(UUID().uuidString)".utf8)
+			// Only touched on `queue`, through these functions, as probe's.
+			var outgoing: NWConnection?
+			var incoming: NWConnection?
+			var finished = false
+			func finish(_ looped: Bool) {
+				guard !finished else { return }
+				finished = true
+				outgoing?.cancel()
+				incoming?.cancel()
+				listener.cancel()
+				continuation.resume(returning: looped)
+			}
+			func isFirst(_ connection: NWConnection) -> Bool {
+				guard incoming == nil else { return false }
+				incoming = connection
+				return true
+			}
+			func send(to port: NWEndpoint.Port) {
+				let connection = NWConnection(host: NWEndpoint.Host(RouteANetwork.deviceAddress), port: port, using: .tcp)
+				outgoing = connection
+				connection.stateUpdateHandler = { state in
+					switch state {
+					case .ready:
+						connection.send(content: word, completion: .contentProcessed { error in
+							if error != nil { finish(false) }
+						})
+					case .waiting, .failed:
+						finish(false)
+					default:
+						break
+					}
+				}
+				connection.start(queue: queue)
+			}
+			listener.newConnectionHandler = { connection in
+				guard isFirst(connection) else {
+					connection.cancel()
+					return
+				}
+				connection.start(queue: queue)
+				connection.receive(minimumIncompleteLength: word.count, maximumLength: word.count) { data, _, _, _ in
+					finish(data == word)
+				}
+			}
+			listener.stateUpdateHandler = { state in
+				switch state {
+				case .ready:
+					if let port = listener.port {
+						send(to: port)
+					} else {
+						finish(false)
+					}
+				case .failed:
+					finish(false)
+				default:
+					break
+				}
+			}
+			listener.start(queue: queue)
+			queue.asyncAfter(deadline: .now() + timeout) { finish(false) }
 		}
 	}
 
@@ -508,7 +642,7 @@ final class RouteASetup {
 	}
 
 	/// This iPhone's UDID, which an Apple ID's team registers it with
-	/// (#49): `udid`, or read now through LocalDevVPN.
+	/// (#49): `udid`, or read now through the loopback VPN.
 	func readUDID() async throws -> String {
 		if let udid, !udid.isEmpty { return udid }
 		let pairingFile = try PairingFileStore.standard().load()

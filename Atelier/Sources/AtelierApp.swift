@@ -40,8 +40,9 @@ struct AtelierApp: App {
 		.onChange(of: scenePhase) { _, phase in
 			guard phase == .active else { return }
 			// LocalDevVPN may have been installed meanwhile, which decides
-			// whether installs can be direct and so get the system's bar.
-			RouteASetup.shared.checkVPNInstalled()
+			// whether installs can be direct and so get the system's bar,
+			// and Clash Mi, which changes the setup's step 2.
+			RouteASetup.shared.checkVPNApps()
 			BackgroundInstalls.shared.becameActive()
 			BackgroundDownloads.shared.update()
 		}

@@ -38,7 +38,7 @@ struct RenewalTestView: View {
 						.foregroundStyle(.secondary)
 				}
 			} footer: {
-				Text("End Profile takes the app’s profile off this \(ThisDevice.name), so it stops opening as once its profile ended, and the Library has it under Renew, saying Profile ended. Come back to Atelier with LocalDevVPN connected, and Atelier should renew it by itself within a few seconds. Renew Now renews it at once, connecting LocalDevVPN and asking for Apple’s code if Apple wants it. The Apple ID’s page › Apple ID Log says what each did.")
+				Text("End Profile takes the app’s profile off this \(ThisDevice.name), so it stops opening as once its profile ended, and the Library has it under Renew, saying Profile ended. Come back to Atelier with \(LoopbackVPN.name) connected, and Atelier should renew it by itself within a few seconds. Renew Now renews it at once, \(LoopbackVPN.isLocalDevVPN ? "connecting LocalDevVPN and " : "")asking for Apple’s code if Apple wants it. The Apple ID’s page › Apple ID Log says what each did.")
 			}
 			if let result {
 				Section("Last") {
@@ -97,7 +97,7 @@ struct RenewalTestView: View {
 			let failure = await renewals.endProfileForTest(bundleID)
 			busy = nil
 			result = failure.map { "Couldn’t end \(name)’s profile: \($0)" }
-				?? "\(name)’s profile is off. Open \(name) from the Home Screen: it shouldn’t open. Then come back to Atelier with LocalDevVPN connected, and it should renew."
+				?? "\(name)’s profile is off. Open \(name) from the Home Screen: it shouldn’t open. Then come back to Atelier with \(LoopbackVPN.name) connected, and it should renew."
 		}
 	}
 
