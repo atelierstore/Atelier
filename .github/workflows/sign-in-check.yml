@@ -1,0 +1,182 @@
+name: Sign-in check
+
+# Checks Apple's sign-in four times a day through the anisette servers a new
+# Atelier sign-in tries (#66), so that a change of Apple's shows here before
+# users meet it: Apple changed its sign-in without notice on 20 Nov, 22 Dec
+# and 25 Dec 2026. Each server gets Apple's first password step with a
+# made-up address, through Atelier's own sign-in code, and the run's summary
+# has the table. When no route gets through, or Apple turns away one that
+# got through before, the run opens an issue labelled "sign-in check", or
+# comments on the open one; it comments again when they get through again.
+# What each result means: infra/sign-in-check/README.md.
+#
+# Run it by hand (Actions › Sign-in check › Run workflow) to try a client
+# info before it goes in the Worker's list, or other servers. Those runs
+# only show their table. Pull requests that change the check or Atelier's
+# Apple ID code (Packages/IDeviceBridge) run it too, and fail when no route
+# gets through.
+#
+# It needs no secret and no Apple ID: each try has a new made-up address and
+# password, and the anisette data stays on the runner.
+
+on:
+  schedule:
+    # Every 6 hours, off the hour, when GitHub's scheduler is busiest.
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      client_info:
+        description: >-
+          A client info to send through every route in place of the list's,
+          as "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1
+          (com.apple.akd/1.0)>". Empty for what Atelier sends.
+        required: false
+        default: ""
+      user_agent:
+        description: >-
+          The user agent that goes with it, as "AuthKit/1 (Macintosh; OS X
+          26.6) (com.apple.akd/1.0)".
+        required: false
+        default: ""
+      servers:
+        description: >-
+          "sign-in" for the servers a new sign-in tries, "all" for the whole
+          list, or https:// addresses separated by commas.
+        required: false
+        default: sign-in
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/sign-in-check.yml
+      - infra/sign-in-check/**
+      - Packages/IDeviceBridge/**
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # -eo pipefail: a step stops at the first command that fails.
+    shell: bash
+
+concurrency:
+  # One at a time on main, so each run reads what the last one kept. A new
+  # commit on a pull request cancels the run of the one before.
+  group: sign-in-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Check Apple's sign-in
+    runs-on: ubuntu-latest
+    # About 8 minutes when the tool is built, 1 when it's cached. Each try
+    # gives up on Apple after a minute.
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the check
+        run: python3 -m unittest discover -s infra/sign-in-check -p 'test_*.py'
+
+      # The tool only depends on Packages/IDeviceBridge and its own two
+      # files, so it's kept under their hashes.
+      - name: Work out the tool's cache key
+        id: keys
+        env:
+          OWN: ${{ hashFiles('infra/sign-in-check/sign_in.rs', 'infra/sign-in-check/build.sh') }}
+        run: echo "tool=sign-in-tool-${RUNNER_OS}-${RUNNER_ARCH}-$(git rev-parse HEAD:Packages/IDeviceBridge)-${OWN}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the sign-in tool
+        id: tool
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sign-in-tool
+          key: ${{ steps.keys.outputs.tool }}
+
+      - name: Build the sign-in tool (Atelier's Apple ID code)
+        if: steps.tool.outputs.cache-hit != 'true'
+        run: |
+          cargo --version
+          tool="$(./infra/sign-in-check/build.sh)"
+          mkdir -p sign-in-tool
+          cp "$tool" sign-in-tool/sign_in
+
+      - name: Keep the sign-in tool
+        if: steps.tool.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sign-in-tool
+          key: ${{ steps.keys.outputs.tool }}
+
+      - name: Check each route
+        env:
+          CLIENT_INFO: ${{ inputs.client_info }}
+          USER_AGENT: ${{ inputs.user_agent }}
+          SERVERS: ${{ inputs.servers || 'sign-in' }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          fail=()
+          if [ "$EVENT" = pull_request ]; then fail=(--fail-when-none-through); fi
+          python3 infra/sign-in-check/check.py run --tool sign-in-tool/sign_in --results results.json \
+            --servers "$SERVERS" --client-info "$CLIENT_INFO" --user-agent "$USER_AGENT" \
+            --summary "$GITHUB_STEP_SUMMARY" "${fail[@]}"
+
+      - name: Keep the results
+        if: always() && hashFiles('results.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sign-in-check
+          path: results.json
+          retention-days: 30
+
+  # Only for the scheduled runs, and runs by hand on main that check what
+  # Atelier sends: a client info being tried isn't Atelier's yet.
+  report:
+    name: Open or comment on the issue
+    needs: check
+    if: >-
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      && !inputs.client_info && (!inputs.servers || inputs.servers == 'sign-in')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sign-in-check
+
+      # Which routes got through before, as the last run kept it. A key that
+      # missed restores the newest.
+      - name: Restore what got through before
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sign-in-state
+          key: sign-in-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sign-in-state-
+
+      - name: Open or comment on the issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir -p sign-in-state
+          python3 infra/sign-in-check/check.py report --results results.json --repo "$REPO" \
+            --run-url "$RUN_URL" --state sign-in-state/state.json --save sign-in-state/state.json
+
+      - name: Keep what got through
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sign-in-state
+          key: sign-in-state-${{ github.run_id }}-${{ github.run_attempt }}
