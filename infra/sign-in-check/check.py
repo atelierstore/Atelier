@@ -317,7 +317,7 @@ def verdict_of(code, sub_code, message):
     return SERVER_FAILED, short(message)
 
 
-def check_route(server, client_info, attempt, storage_root, addresses=made_up_address, passwords=made_up_password):
+def check_route(server, client_info, attempt, storage_root):
     """Checks one route as a new sign-in through it goes: a new machine
     each time Apple refuses one, up to NEW_MACHINES times, and Apple's "Try
     again" (-22421) once more. Returns (verdict, detail, machines refused)."""
@@ -333,7 +333,7 @@ def check_route(server, client_info, attempt, storage_root, addresses=made_up_ad
 
     storage = new_storage()
     while True:
-        code, sub_code, message = attempt(server, storage, addresses(), passwords(), client_info)
+        code, sub_code, message = attempt(server, storage, made_up_address(), made_up_password(), client_info)
         if code == SIGN_IN_ERROR and sub_code in MACHINE_REFUSED:
             machines_refused += 1
             if machines_refused > NEW_MACHINES:
@@ -353,7 +353,7 @@ def check_route(server, client_info, attempt, storage_root, addresses=made_up_ad
         return verdict, f"Apple refused {machines_refused} new machines ({detail})", machines_refused
     if verdict is None:
         # -20970: once more with no address, through the same machine.
-        code, sub_code, message = attempt(server, storage, "", passwords(), client_info)
+        code, sub_code, message = attempt(server, storage, "", made_up_password(), client_info)
         if code == SIGN_IN_ERROR and sub_code == ACCOUNT_UNKNOWN:
             verdict, detail = REFUSED, f"{ACCOUNT_UNKNOWN}, and {ACCOUNT_UNKNOWN} to no address too: Apple turned the request away"
         elif code == SIGN_IN_ERROR:
@@ -366,12 +366,12 @@ def check_route(server, client_info, attempt, storage_root, addresses=made_up_ad
     return verdict, detail, machines_refused
 
 
-def run_checks(servers, anisette, attempt, given=None, get=fetch, clock=time.monotonic):
+def run_checks(servers, anisette, attempt, given=None, get=fetch):
     """Each server's route: what it sends Apple and Apple's answer."""
     routes = []
     with tempfile.TemporaryDirectory(prefix="sign-in-check-") as scratch:
         for index, server in enumerate(servers):
-            started = clock()
+            started = time.monotonic()
             route = {"server": server["url"], "name": server["name"]}
             if given:
                 client_info, source = given, "given"
@@ -387,7 +387,7 @@ def run_checks(servers, anisette, attempt, given=None, get=fetch, clock=time.mon
             if client_info:
                 verdict, detail, refused = check_route(server["url"], client_info, attempt, pathlib.Path(scratch) / str(index))
                 route.update(verdict=verdict, detail=detail, machinesRefused=refused)
-            route["seconds"] = round(clock() - started, 1)
+            route["seconds"] = round(time.monotonic() - started, 1)
             print(f"{route['name']} ({route['server']}): {route['verdict']}, {route['detail']}", flush=True)
             routes.append(route)
     return routes
