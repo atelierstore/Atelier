@@ -590,20 +590,20 @@ struct InstallSetupView: View {
 		.disabled(setup.isCheckingAgain)
 	}
 
-	/// Step 2's button with another loopback VPN, which Atelier can't
-	/// connect: the screen also checks by itself when Atelier comes back
-	/// and when the network changes.
-	@ViewBuilder
 	/// A card's two buttons side by side, or one above the other when the
 	/// text is too large for both on a line, so neither title is cut off,
 	/// as "Add Loopback Profile" would be at the largest sizes.
-	private func cardButtons<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+	private func cardButtons<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
 		ViewThatFits(in: .horizontal) {
 			HStack(spacing: 10, content: content)
 			VStack(spacing: 10, content: content)
 		}
 	}
 
+	/// Step 2's button with another loopback VPN, which Atelier can't
+	/// connect: the screen also checks by itself when Atelier comes back
+	/// and when the network changes.
+	@ViewBuilder
 	private func checkAgain(fill: Color) -> some View {
 		tryAgainButton(fill: fill, title: "Check Again")
 		checkedAt
