@@ -383,8 +383,8 @@ struct InstallSetupView: View {
 	// MARK: Step 2
 
 	/// With LocalDevVPN, Connect opens it, and it switches back. Without
-	/// it, the card offers Clash Mi: Get Clash Mi, then Add Loopback
-	/// Profile, which opens Clash Mi's Add Profile screen with Atelier's
+	/// it, the card offers Clash Mi: Get Clash Mi, then Add Profile,
+	/// which opens Clash Mi's Add Profile screen with Atelier's
 	/// profile, as the Get LocalDevVPN card did before LocalDevVPN left the
 	/// App Store on 10 Dec. Any other loopback VPN the user turns on in its
 	/// own app, and Check Again looks (the mockups of 27 Dec 2026, #72).
@@ -397,7 +397,7 @@ struct InstallSetupView: View {
 			ProgressView(value: 0)
 				.tint(.orange)
 			cardButtons {
-				Button("Add Loopback Profile") { setup.addClashMiProfile() }
+				Button("Add Profile") { setup.addClashMiProfile() }
 					.buttonStyle(CardButtonStyle(fill: .orange))
 				tryAgainButton(fill: CardButtonStyle.grey, title: "Check Again")
 			}
@@ -419,7 +419,7 @@ struct InstallSetupView: View {
 			// The screen checks again when Atelier comes back, so someone
 			// who turns on another loopback VPN needs no button here.
 			cardTop("Connect a loopback VPN", symbol: "shield", tint: .blue, status: "Step 1 of 2")
-			cardText("Get Clash Mi from the App Store", "then come back here and tap Add Loopback Profile")
+			cardText("Get Clash Mi from the App Store", "then come back here and tap Add Profile")
 			Text("Clash Mi is free, and Atelier's profile makes it a loopback VPN. Already have one, such as LocalDevVPN? Turn it on and come back here. Had LocalDevVPN before? It's in your App Store purchases.")
 				.font(.footnote)
 				.foregroundStyle(.secondary)
@@ -428,20 +428,29 @@ struct InstallSetupView: View {
 			cardButtons {
 				Button("Get Clash Mi") { setup.getClashMi() }
 					.buttonStyle(CardButtonStyle(fill: .blue))
-				Button("Add Loopback Profile") {}
+				Button("Add Profile") {}
 					.buttonStyle(CardButtonStyle(fill: CardButtonStyle.grey))
 					.disabled(true)
 			}
 		} else if !setup.namesLocalDevVPN {
 			cardTop("Connect a loopback VPN", symbol: "shield", tint: .blue, status: "Step 2 of 2")
-			cardText("Tap Add Loopback Profile", "In Clash Mi, tap Add, choose the Atelier profile and connect it, then come back here.")
-			Text("Using LocalDevVPN or another loopback VPN instead? Turn it on, then come back here.")
-				.font(.footnote)
-				.foregroundStyle(.secondary)
+			cardText("Tap Add Profile", "In Clash Mi, tap Add, choose the Atelier profile and connect it, then come back here.")
+			// Clash Mi sometimes opens without its Add Profile screen when it
+			// wasn't running, most likely as the link comes while it starts
+			// (28 Dec 2026). Atelier can't tell, so once it has opened the
+			// link, it says to tap again.
+			if setup.hasOpenedClashMiProfile {
+				Text("Clash Mi opened without asking to add it? Tap Add Profile again.")
+					.font(.footnote)
+			} else {
+				Text("Using LocalDevVPN or another loopback VPN instead? Turn it on, then come back here.")
+					.font(.footnote)
+					.foregroundStyle(.secondary)
+			}
 			ProgressView(value: 2, total: 2)
 				.tint(.blue)
 			cardButtons {
-				Button("Add Loopback Profile") { setup.addClashMiProfile() }
+				Button("Add Profile") { setup.addClashMiProfile() }
 					.buttonStyle(CardButtonStyle(fill: .blue))
 				tryAgainButton(fill: CardButtonStyle.grey, title: "Check Again")
 			}
@@ -592,7 +601,7 @@ struct InstallSetupView: View {
 
 	/// A card's two buttons side by side, or one above the other when the
 	/// text is too large for both on a line, so neither title is cut off,
-	/// as "Add Loopback Profile" would be at the largest sizes.
+	/// as "Check Again" would be at the largest sizes.
 	private func cardButtons<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
 		ViewThatFits(in: .horizontal) {
 			HStack(spacing: 10, content: content)
@@ -698,7 +707,7 @@ struct InstallSetupView: View {
 			             progress: 0.5, compact: "1/2")
 		case .vpn where !setup.namesLocalDevVPN:
 			return .init(title: "Loopback VPN", symbol: "shield", tint: .blue, status: "Step 2 of 2",
-			             headline: "Tap Add Loopback Profile", detail: "In Clash Mi, tap Add, choose it and connect, then come back to Atelier",
+			             headline: "Tap Add Profile", detail: "In Clash Mi, tap Add, choose it and connect, then come back to Atelier",
 			             progress: 1, compact: "2/2")
 		case .vpn where needsAttention(.vpn):
 			return .init(title: "LocalDevVPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected",
@@ -924,6 +933,8 @@ private struct CardButtonStyle: ButtonStyle {
 			.minimumScaleFactor(0.8)
 			.font(.subheadline.weight(.semibold))
 			.foregroundStyle(isEnabled ? Color.white : Color.secondary)
+			// Room at the edges, so no title touches them (28 Dec 2026).
+			.padding(.horizontal, 14)
 			.frame(maxWidth: .infinity)
 			.padding(.vertical, 11)
 			.background(fill.opacity(configuration.isPressed ? 0.7 : 1), in: .rect(cornerRadius: 14))

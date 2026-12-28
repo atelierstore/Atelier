@@ -59,6 +59,9 @@ final class RouteASetup {
 	/// setup offers to add Atelier's loopback profile to it, rather than
 	/// to get it (the mockup of 27 Dec 2026).
 	private(set) var hasClashMi = false
+	/// Whether Add Profile has opened Clash Mi since launch: then the setup
+	/// says to tap it again if Clash Mi didn't ask to add the profile.
+	private(set) var hasOpenedClashMiProfile = false
 	/// Whether Atelier's text names LocalDevVPN (`LoopbackVPN`): it's
 	/// installed, and no other VPN is connected instead. Kept here too, so
 	/// the screens that read it follow it.
@@ -347,6 +350,7 @@ final class RouteASetup {
 	/// when Atelier comes to the front.
 	func addClashMiProfile() {
 		UIApplication.shared.open(LoopbackVPN.clashMiAddProfile)
+		hasOpenedClashMiProfile = true
 	}
 
 	/// Opens Atelier's own page in Settings, which has its Local Network
