@@ -1,0 +1,55 @@
+isideload 0.5.2, as published on crates.io, with isideload's fix for Apple's
+sign-in changes of December 2026, from its 1.0.1 and 1.0.2 (nab138/isideload
+629759e, 476ca11 and d5c6e65, 26 Dec 2026). build-rust.sh applies it with
+`patch -p1` in the crate's folder, after isideload-one-text.patch.
+
+- Since 25 Dec 2026 Apple answers a password sign-in that doesn't name the
+  app it comes from with -20970, "Your account information was entered
+  incorrectly", whatever the Apple ID: it doesn't look the account up. So
+  every request to GrandSlam names Xcode (X-Apple-Client-App-Name and
+  X-Apple-I-Client-Bundle-Id), and the client-provided data says so too
+  (`capp`).
+- Since 22 Dec 2026 Apple refuses most new anisette machines with -29004,
+  "possible environment mismatch", before it looks at the account. Sending
+  a Mac's serial number (X-Apple-I-SRL-NO) fixed it for iloader 2.4.7.
+
+isideload 1.0.1 also renames the key its anisette state is kept under, so
+that every machine is made again. This doesn't: a kept sign-in's token goes
+with the machine it was made through, which Atelier keeps. Atelier makes a
+new machine for a server only when Apple refuses it with -29004
+(`AnisetteRoute`).
+
+--- a/src/anisette/mod.rs
++++ b/src/anisette/mod.rs
+@@ -79,7 +79,8 @@
+             "loc": "en_US",
+             "pbe": "false",
+             "prkgen": "true",
+-            "svct": "iCloud"
++            "svct": "iCloud",
++            "capp": "Xcode"
+         });
+ 
+         for (key, value) in headers {
+--- a/src/auth/grandslam.rs
++++ b/src/auth/grandslam.rs
+@@ -217,6 +217,11 @@
+             "User-Agent",
+             HeaderValue::from_str(&client_info.user_agent)?,
+         );
++        headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static("Xcode"));
++        headers.insert(
++            "X-Apple-I-Client-Bundle-Id",
++            HeaderValue::from_static("com.apple.dt.Xcode"),
++        );
+         headers.insert(
+             "X-Xcode-Version",
+             HeaderValue::from_static("27.0 (27A5218g)"),
+@@ -225,6 +230,7 @@
+             "X-Apple-App-Info",
+             HeaderValue::from_static("com.apple.gs.xcode.auth"),
+         );
++        headers.insert("X-Apple-I-SRL-NO", HeaderValue::from_str("C02000000000")?);
+         headers.insert(
+             reqwest::header::CONNECTION,
+             HeaderValue::from_static("close"),

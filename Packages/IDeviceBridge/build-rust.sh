@@ -88,8 +88,10 @@ features = ["alloc"]
 TOML
 # isideload as published, with patches/isideload-one-text.patch, the change
 # atelier-install makes so an account that takes its codes by text gets one
-# text, not two (#54). Unpacked from the crate each time, so a change to the
-# patch is picked up. The crate is checked against crates.io's checksum.
+# text, not two (#54), and patches/isideload-name-xcode.patch, isideload's
+# own fix for Apple's sign-in changes of December 2026. Unpacked from the
+# crate each time, so a change to a patch is picked up. The crate is checked
+# against crates.io's checksum.
 ISIDELOAD=isideload-0.5.2
 ISIDELOAD_SHA256=7cab6348bffd8f32c9358b80c8723bc1da45ad97b0c1f30a1533ade22d4d9496
 CRATE="$ROOT/vendor/$ISIDELOAD.crate"
@@ -104,7 +106,9 @@ fi
 rm -rf "$ROOT/vendor/isideload"
 mkdir -p "$ROOT/vendor/isideload"
 tar -xzf "$CRATE" -C "$ROOT/vendor/isideload" --strip-components 1
-( cd "$ROOT/vendor/isideload" && patch -p1 --quiet < "$ROOT/patches/isideload-one-text.patch" )
+for change in one-text name-xcode; do
+	( cd "$ROOT/vendor/isideload" && patch -p1 --quiet < "$ROOT/patches/isideload-$change.patch" )
+done
 
 grep -q '^\[patch.crates-io\]' "$ROOT/vendor/idevice/Cargo.toml" || cat >> "$ROOT/vendor/idevice/Cargo.toml" <<'TOML'
 

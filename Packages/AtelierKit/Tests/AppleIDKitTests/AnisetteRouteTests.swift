@@ -92,6 +92,24 @@ final class AnisetteRouteTests: XCTestCase {
 		XCTAssertNil(route.next(after: .refused))
 	}
 
+	func testARefusedMachineIsMadeAgainThroughTheSameServer() {
+		var route = AnisetteRoute(list: list, lastWorked: nil)
+		XCTAssertEqual(
+			walk(&route, [.machineRefused, .machineRefused, .machineRefused, .machineRefused, .machineRefused, .server]),
+			["mac-ani", "mac-ani", "mac-ani", "mac-ani", "iloader", "iloader", "new-sidestore"]
+		)
+		// Each server still counts once, and the next one gets new machines
+		// of its own.
+		XCTAssertEqual(route.tried.map(\.name), ["mac-ani", "iloader", "new-sidestore"])
+		XCTAssertEqual(route.lastFailure, .server)
+	}
+
+	func testTheUsersOwnServerGetsNewMachinesToo() {
+		var route = AnisetteRoute(custom: URL(string: "https://ani.mine.example")!)
+		XCTAssertEqual(walk(&route, Array(repeating: .machineRefused, count: 3)), Array(repeating: "ani.mine.example", count: 4))
+		XCTAssertNil(route.next(after: .machineRefused))
+	}
+
 	func testAServerThatWorksAfterARefusal() {
 		var route = AnisetteRoute(list: list, lastWorked: nil)
 		XCTAssertEqual(walk(&route, [.refused]), ["mac-ani", "iloader"])
@@ -276,6 +294,9 @@ final class AnisetteRouteTests: XCTestCase {
 		XCTAssertEqual(AppleIDError(kind: .tokenRefused, appleCode: 1100, message: "").routeFailure, .final)
 		XCTAssertEqual(AppleIDError(kind: .signIn, appleCode: -22421, message: "").routeFailure, .tryAgain)
 		XCTAssertEqual(AppleIDError(kind: .signIn, appleCode: -80045, message: "").routeFailure, .refused)
+		XCTAssertEqual(AppleIDError(kind: .signIn, appleCode: -29004, message: "").routeFailure, .machineRefused, "Apple's \"possible environment mismatch\" since 22 Dec 2026")
+		XCTAssertEqual(AppleIDError(kind: .signIn, appleCode: -22410, message: "").routeFailure, .machineRefused)
+		XCTAssertEqual(AppleIDError(kind: .developer, appleCode: -29004, message: "").routeFailure, .final, "only the sign-in's")
 		XCTAssertEqual(AppleIDError(kind: .signIn, appleCode: -45061, message: "").routeFailure, .server)
 		XCTAssertEqual(AppleIDError(kind: .other, message: "no network").routeFailure, .server)
 	}
