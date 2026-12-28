@@ -1,0 +1,80 @@
+name: Sign-in check controls (temporary, #66)
+
+# A one-off run for PR #81, on a branch deleted afterwards: two requests
+# Apple should turn away, to see that the sign-in check calls them refused.
+# 1. Client info that names the system "macOS" (refused since 20 Nov 2026).
+# 2. Atelier's sign-in without the app's name (X-Apple-Client-App-Name,
+#    X-Apple-I-Client-Bundle-Id, capp), serial number kept: Apple should
+#    answer -20970 to the made-up address and to no address alike.
+
+on:
+  push:
+    branches: [66-sign-in-check-controls]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the sign-in tool
+        run: |
+          tool="$(./infra/sign-in-check/build.sh)"
+          mkdir -p tool && cp "$tool" tool/sign_in
+
+      - name: Control 1, client info naming macOS
+        run: |
+          python3 infra/sign-in-check/check.py run --tool tool/sign_in --results macos.json \
+            --servers https://mac-ani.jkcoxson.com,https://ani.iloader.app \
+            --client-info "<MacBookPro18,3> <macOS;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>" \
+            --user-agent "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Build it without the app's name
+        run: |
+          cd Packages/IDeviceBridge/vendor/isideload
+          python3 - <<'PY'
+          import pathlib
+          gs = pathlib.Path("src/auth/grandslam.rs")
+          text = gs.read_text()
+          for block in [
+              '        headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static("Xcode"));\n',
+              '        headers.insert(\n            "X-Apple-I-Client-Bundle-Id",\n            HeaderValue::from_static("com.apple.dt.Xcode"),\n        );\n',
+          ]:
+              assert block in text, block
+              text = text.replace(block, "")
+          assert "X-Apple-I-SRL-NO" in text
+          gs.write_text(text)
+          cpd = pathlib.Path("src/anisette/mod.rs")
+          text = cpd.read_text()
+          old = '"svct": "iCloud",\n            "capp": "Xcode"'
+          assert old in text
+          cpd.write_text(text.replace(old, '"svct": "iCloud"'))
+          PY
+          grep -c "Xcode" src/auth/grandslam.rs src/anisette/mod.rs || true
+          cd ../idevice/ffi
+          features=$(sed -n 's/^FEATURES="\(.*\)"$/\1/p' ../../../build-rust.sh)
+          cargo build --release --example atelier_sign_in --no-default-features --features "$features"
+          mkdir -p "$GITHUB_WORKSPACE/tool-no-name" && cp ../target/release/examples/atelier_sign_in "$GITHUB_WORKSPACE/tool-no-name/sign_in"
+
+      - name: Control 2, no app's name
+        run: |
+          python3 infra/sign-in-check/check.py run --tool tool-no-name/sign_in --results no-name.json \
+            --servers https://mac-ani.jkcoxson.com,https://ani.iloader.app \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Atelier as it is, for comparison
+        run: |
+          python3 infra/sign-in-check/check.py run --tool tool/sign_in --results as-is.json \
+            --servers https://mac-ani.jkcoxson.com,https://ani.iloader.app \
+            --summary "$GITHUB_STEP_SUMMARY"
