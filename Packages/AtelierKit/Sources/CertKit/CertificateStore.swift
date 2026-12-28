@@ -458,6 +458,70 @@ public final class CertificateStore {
 		try? write(kept, to: installerCertificateURL)
 	}
 
+	/// Keeps a certificate another tool sent, once its password opened it
+	/// (#82), as the installer's is kept: in place of one kept before,
+	/// with no sign-in.
+	public func keepInstallerCertificate(_ certificate: InstallerCertificate) throws {
+		try? appleIDPasswords.deletePassword(for: Self.installerPasswordID)
+		try? appleIDTokens.deletePassword(for: Self.installerPasswordID)
+		try makeFolder(for: installerCertificateURL)
+		try write(certificate.plist(), to: installerCertificateURL)
+	}
+
+	// MARK: A certificate another tool sent (#82)
+
+	/// Where it waits for its password, named after its sender.
+	private var sentFolder: URL {
+		directory.appendingPathComponent("Sent", isDirectory: true)
+	}
+
+	/// The .p12 another tool sent, waiting for its password; nil when
+	/// there's none. Only BariStore sends one.
+	public var sentCertificate: SentCertificate? {
+		let url = sentFolder.appendingPathComponent(BariStore.name + ".p12")
+		guard let data = try? Data(contentsOf: url) else { return nil }
+		return SentCertificate(p12: data, sender: BariStore.name)
+	}
+
+	/// Moves the .p12 `sender` left at `url` in here, out of a folder that
+	/// goes into backups, in place of one waiting before. Nil when there's
+	/// nothing at `url`.
+	@discardableResult
+	public func keepSentCertificate(from url: URL, sender: String) throws -> SentCertificate? {
+		guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+		let data = try Data(contentsOf: url)
+		let kept = sentFolder.appendingPathComponent(sender + ".p12")
+		try makeFolder(for: kept)
+		try write(data, to: kept)
+		try? FileManager.default.removeItem(at: url)
+		return SentCertificate(p12: data, sender: sender)
+	}
+
+	/// Opens the waiting certificate with `password` and keeps it as the
+	/// installer's, for the sign-in with its Apple ID. Throws
+	/// `SentCertificate.Problem`, keeping it waiting, when the password is
+	/// wrong.
+	public func openSentCertificate(password: String) throws -> InstallerCertificate {
+		guard let sent = sentCertificate else { throw SentCertificate.Problem.unreadable }
+		let opened = try sent.open(password: password)
+		try keepInstallerCertificate(opened)
+		forgetSentCertificate()
+		return opened
+	}
+
+	/// Once opened, once an Apple ID signed in, or when it's of no use.
+	public func forgetSentCertificate() {
+		try? FileManager.default.removeItem(at: sentFolder)
+	}
+
+	private func makeFolder(for url: URL) throws {
+		var attributes: [FileAttributeKey: Any] = [:]
+		#if os(iOS)
+		attributes[.protectionKey] = SecretProtection.fileProtection
+		#endif
+		try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: attributes)
+	}
+
 	/// Once an Apple ID of its team signed in, or Apple no longer lists it.
 	public func forgetInstallerCertificate() {
 		try? appleIDPasswords.deletePassword(for: Self.installerPasswordID)

@@ -2,6 +2,7 @@ import AppleIDKit
 import CertKit
 import CryptoKit
 import Foundation
+import InstallKit
 import Observation
 import AtelierCore
 import SigningKit
@@ -540,6 +541,81 @@ final class CertificatesModel {
 		let signIn = AppleIDSignIn(certificates: self, installer: installer)
 		self.signIn = signIn
 		signIn.signIn()
+	}
+
+	// MARK: What BariStore sends (#82)
+
+	/// How the pairing BariStore sent went, since Atelier opened, for the
+	/// From BariStore page.
+	enum SentPairing: Equatable {
+		case imported
+		case failed(String)
+	}
+
+	private(set) var sentPairing: SentPairing?
+
+	/// The certificate BariStore sent, until its password opens it, or an
+	/// Apple ID signs in.
+	var sentCertificate: SentCertificate? { store?.sentCertificate }
+
+	/// Takes what BariStore's Atelier module had it send into Documents, as
+	/// Atelier comes to the front: the pairing goes in by itself, and the
+	/// certificate waits for its password on the Sign In sheet's first
+	/// page, which comes up. Not with an Apple ID of the certificate's team
+	/// signed in already: its own certificate stays in use.
+	func pickUpSentFiles() {
+		guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+		let pairing = documents.appendingPathComponent(BariStore.pairingFileName)
+		if FileManager.default.fileExists(atPath: pairing.path) { importSentPairing(at: pairing) }
+		let p12 = documents.appendingPathComponent(BariStore.certificateFileName)
+		guard let store, FileManager.default.fileExists(atPath: p12.path) else { return }
+		do {
+			guard let sent = try store.keepSentCertificate(from: p12, sender: BariStore.name) else { return }
+			let made = sent.certificate.map { " for team \($0.teamID ?? "?"), \($0.serialNumber)" } ?? ""
+			AppleIDLog.note("BariStore: kept the certificate it sent\(made), for its password")
+			if let team = sent.certificate?.teamID, appleIDs.contains(where: { $0.team.id == team }) {
+				store.forgetSentCertificate()
+				AppleIDLog.note("BariStore: team \(team) is signed in already, so its own certificate stays")
+				return
+			}
+			if signIn == nil { signIn = AppleIDSignIn(certificates: self) }
+		} catch {
+			AppleIDLog.note("BariStore: couldn't keep the certificate it sent: \(error)")
+		}
+	}
+
+	/// Saves the pairing BariStore sent, as Import Pairing File does, in
+	/// place of any earlier one, then has the setup check again: with the
+	/// loopback VPN on, that finishes it.
+	private func importSentPairing(at url: URL) {
+		defer { try? FileManager.default.removeItem(at: url) }
+		do {
+			try PairingFileStore.standard().save(Data(contentsOf: url))
+			sentPairing = .imported
+			AppleIDLog.note("BariStore: imported the pairing it sent")
+		} catch is PairingFileInspector.Problem {
+			sentPairing = .failed("That pairing file is incomplete or damaged. Send it again from \(BariStore.name), or pair this \(ThisDevice.name) in Atelier’s setup.")
+			AppleIDLog.note("BariStore: the pairing it sent isn't one Atelier can use")
+		} catch {
+			sentPairing = .failed("Atelier couldn’t keep it: \(error.localizedDescription)")
+			AppleIDLog.note("BariStore: couldn't import the pairing it sent: \(error)")
+		}
+		let setup = RouteASetup.shared
+		setup.pairingChanged()
+		Task { await setup.refresh() }
+	}
+
+	/// Opens the certificate BariStore sent with `password`, and keeps it
+	/// for the sign-in with its Apple ID.
+	func openSentCertificate(password: String) throws {
+		guard let store else { throw CertificateImportError.storageFailed(storeError ?? "") }
+		let opened = try store.openSentCertificate(password: password)
+		AppleIDLog.note("BariStore: its password opened the certificate, kept for team \(opened.teamID)")
+	}
+
+	/// Once an Apple ID signed in.
+	func forgetSentCertificate() {
+		store?.forgetSentCertificate()
 	}
 
 	/// Once Atelier has tried the installer's sign-in.
