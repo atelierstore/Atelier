@@ -187,10 +187,24 @@ final class GitHubRepoTests: XCTestCase {
 		XCTAssertEqual(try url("https://github.com/Owner/Repo"), "https://github.com/owner/repo")
 		XCTAssertEqual(try url("github.com/Owner/Repo.git"), "https://github.com/owner/repo")
 		XCTAssertEqual(try url("https://www.github.com/owner/repo/releases/latest"), "https://github.com/owner/repo")
+		XCTAssertEqual(try url("https://github.com/owner/repo/releases"), "https://github.com/owner/repo")
+		XCTAssertEqual(try url("https://github.com/owner/repo/releases/tag/v1.0"), "https://github.com/owner/repo")
 		XCTAssertEqual(try url("atelier://source?url=github.com/owner/my.repo"), "https://github.com/owner/my.repo")
 		// Not a repo: ordinary sources, as before.
 		XCTAssertEqual(try url("example.com/apps.json"), "https://example.com/apps.json")
 		XCTAssertEqual(try url("https://github.com/owner/repo/raw/main/apps.json"), "https://github.com/owner/repo/raw/main/apps.json")
+		// An AltStore source kept as a file in a release, as Tether's
+		// "Add to AltStore" button links it, is that source, not the repo.
+		XCTAssertEqual(
+			try url("altstore://source?url=https%3A%2F%2Fgithub.com%2Fviktor-svirsky%2Ftether%2Freleases%2Flatest%2Fdownload%2Fsource.json"),
+			"https://github.com/viktor-svirsky/tether/releases/latest/download/source.json"
+		)
+		XCTAssertEqual(
+			try url("https://github.com/owner/repo/releases/download/v1.0/apps.json"),
+			"https://github.com/owner/repo/releases/download/v1.0/apps.json"
+		)
+		XCTAssertNil(GitHubRepo(sourceURL: URL(string: "https://github.com/owner/repo/releases/latest/download/source.json")!))
+		XCTAssertNil(GitHubRepo(sourceURL: URL(string: "https://github.com/owner/repo/releases/download/app/v1.0/source.json")!))
 		XCTAssertNil(GitHubRepo(sourceURL: URL(string: "https://raw.githubusercontent.com/o/r/main/a.json")!))
 		XCTAssertEqual(GitHubRepo(sourceURL: URL(string: "https://github.com/owner/repo")!), GitHubRepo(owner: "Owner", name: "Repo"))
 	}
