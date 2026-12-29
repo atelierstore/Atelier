@@ -295,8 +295,9 @@ extension Color {
 }
 
 /// A source's name, followed by GitHub's mark when the source is a GitHub
-/// repo (#30) and the flask while its pre-releases are listed (#104), in
-/// the text's colour, and a lock for a private repo being added (#83).
+/// repo (#30), the flask while its pre-releases are listed (#104) and the
+/// hammer while its team's Dev builds are, in the text's colour, and a
+/// lock for a private repo being added (#83).
 struct SourceName: View {
 	let name: String
 	let url: URL
@@ -327,6 +328,10 @@ struct SourceName: View {
 			if includesPrereleases ?? sources.listsPrereleases(url) {
 				PrereleaseMark(size: markSize)
 			}
+			// Not for a source being added, which has no Dev builds yet.
+			if includesPrereleases == nil, sources.listsDevBuilds(url) {
+				DevBuildMark(size: markSize)
+			}
 			if isPrivate {
 				Image(systemName: "lock.fill")
 					.font(.caption)
@@ -348,6 +353,20 @@ struct PrereleaseMark: View {
 			.font(.system(size: size * 0.85, weight: .semibold))
 			.frame(height: size)
 			.accessibilityLabel("Pre-releases included")
+	}
+}
+
+/// Include Dev Builds' hammer, after the flask, while a source's team's Dev
+/// builds are listed, in the colour of the text around it.
+struct DevBuildMark: View {
+	/// The GitHub mark's.
+	let size: CGFloat
+
+	var body: some View {
+		Image(systemName: "hammer.fill")
+			.font(.system(size: size * 0.85, weight: .semibold))
+			.frame(height: size)
+			.accessibilityLabel("Dev builds included")
 	}
 }
 
@@ -512,9 +531,10 @@ struct GitHubMark: View {
 	}
 }
 
-/// A source's touch-and-hold menu: its pre-release setting (#104), copy its
-/// URL and remove it. A GitHub repo (#30) has its page instead of the URL,
-/// and Atelier's own source (#24) can't be removed.
+/// A source's touch-and-hold menu: its pre-release setting (#104), its Dev
+/// builds' for the source's team, copy its URL and remove it. A GitHub repo
+/// (#30) has its page instead of the URL, and Atelier's own source (#24)
+/// can't be removed.
 struct SourceMenu: View {
 	let source: SourceRecord
 	let remove: () -> Void
@@ -537,6 +557,19 @@ struct SourceMenu: View {
 			}
 		)) {
 			Label("Include Pre-releases", systemImage: "flask")
+		}
+		// Only for whoever could read them: the source's team.
+		if model.offersDevBuilds(source.url) {
+			Toggle(isOn: Binding(
+				get: { model.listsDevBuilds(source.url) },
+				set: { include in
+					model.setIncludesDevBuilds(include, for: source)
+					catalog.devBuildsChanged()
+				}
+			)) {
+				Label("Include Dev Builds", systemImage: "hammer")
+				Text("For \(source.name)'s team, before release")
+			}
 		}
 		if GitHubRepo(sourceURL: source.url) != nil {
 			Button("Open on GitHub", systemImage: "safari") { openURL(source.url) }

@@ -5,6 +5,7 @@
   "description": "Releases of Atelier, the on-device app signer. Add this source to get Atelier updates.",
   "iconURL": "https://raw.githubusercontent.com/atelierstore/Atelier/source/icon.png",
   "tintColor": "4B8B65",
+  "atelierDevSource": "https://raw.githubusercontent.com/atelierstore/atelier-dev/main/dev.json",
   "apps": [
     {
       "name": "Atelier",

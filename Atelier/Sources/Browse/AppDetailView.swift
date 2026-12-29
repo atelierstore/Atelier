@@ -995,7 +995,8 @@ private struct VersionNotes: View {
 		VStack(alignment: .leading, spacing: 6) {
 			VStack(alignment: .leading, spacing: 2) {
 				HStack {
-					Text("Version \(byRelease ? version.releaseName : version.displayVersion)")
+					// "Dev" alone, not "Version Dev".
+					Text(AppVersion.heading(byRelease ? version.releaseName : version.displayVersion))
 						.font(.subheadline.bold())
 					// Also a pre-release whose tag doesn't say so (#104).
 					if isBeta { BetaTag() }

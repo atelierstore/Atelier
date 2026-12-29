@@ -276,7 +276,8 @@ struct DownloadVersionButton: View {
 /// Installs one version of an app from one source, for Version History
 /// (#78), with app details' Install button: no Download step, as installing
 /// downloads it, and the install bar shows the steps. The version that's
-/// installed from this source says so instead.
+/// installed from this source says so instead, and one newer than it is an
+/// Update, as Dev is.
 struct InstallVersionButton: View {
 	let app: SourceApp
 	let version: AppVersion
@@ -284,24 +285,28 @@ struct InstallVersionButton: View {
 	@Query private var installs: [InstallRecord]
 
 	var body: some View {
-		if isInstalled {
+		let installed = installedRelease
+		if let installed, UpdateCheck.installedEntry(installed, in: app) == version {
 			Label("Installed", systemImage: "checkmark.circle")
 				.labelStyle(InlineLabelStyle())
 				.font(.caption.weight(.semibold))
 				.foregroundStyle(.green)
+		} else if let installed, UpdateCheck.isNewer(version, than: installed, in: app) {
+			InstallButton(app: app, action: .update(version), sourceURL: sourceURL, versionOnly: true)
 		} else {
 			InstallButton(app: app, action: .install(version), sourceURL: sourceURL, versionOnly: true)
 		}
 	}
 
-	/// This version is the app itself, as installed from this source and
-	/// still on this device.
-	private var isInstalled: Bool {
-		installs.contains { install in
-			guard install.target == .original, install.sourceBundleID == app.bundleID, install.sourceURL == sourceURL,
-			      InstallModel.presence(of: install) != .deleted else { return false }
-			let release = InstalledRelease(version: install.version, buildVersion: install.buildVersion, installedAt: install.installedAt)
-			return UpdateCheck.installedEntry(release, in: app) == version
-		}
+	/// The app itself, as installed from this source and still on this
+	/// device: the latest install of it.
+	private var installedRelease: InstalledRelease? {
+		installs
+			.filter { install in
+				install.target == .original && install.sourceBundleID == app.bundleID && install.sourceURL == sourceURL
+					&& InstallModel.presence(of: install) != .deleted
+			}
+			.max { $0.installedAt < $1.installedAt }
+			.map { InstalledRelease(version: $0.version, buildVersion: $0.buildVersion, installedAt: $0.installedAt) }
 	}
 }

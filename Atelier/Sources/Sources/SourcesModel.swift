@@ -117,6 +117,9 @@ final class SourcesModel {
 	/// Goes up as a source's Include Pre-releases changes, which isn't in
 	/// the saved data, so what shows the setting follows it (#104).
 	private var prereleaseSettingChanges = 0
+	/// The same for Include Dev Builds, and for whether a refresh could
+	/// read a source's Dev builds.
+	private var devBuildChanges = 0
 
 	init(library: SourceLibrary) {
 		self.library = library
@@ -131,6 +134,26 @@ final class SourcesModel {
 	func listsPrereleases(_ url: URL) -> Bool {
 		_ = prereleaseSettingChanges
 		return Prereleases.preferences.includes(url)
+	}
+
+	/// Whether the source at `url` has Dev builds its team keeps that the
+	/// user's GitHub account could read at the last refresh, so it offers
+	/// Include Dev Builds.
+	func offersDevBuilds(_ url: URL) -> Bool {
+		_ = devBuildChanges
+		return DevBuilds.cache.has(url)
+	}
+
+	/// Whether the source at `url` lists its team's Dev builds.
+	func listsDevBuilds(_ url: URL) -> Bool {
+		offersDevBuilds(url) && DevBuilds.preferences.includes(url)
+	}
+
+	/// Lists a source's Dev builds or not. The catalog is built again by
+	/// whoever changed it.
+	func setIncludesDevBuilds(_ include: Bool, for source: SourceRecord) {
+		DevBuilds.preferences.set(include, for: source.url)
+		devBuildChanges += 1
 	}
 
 	/// Whether what Atelier shows from the source at `url` may be out of
@@ -275,8 +298,14 @@ final class SourcesModel {
 	func confirmAdd() {
 		guard let preview = draft?.preview else { return }
 		do {
-			try library.add(preview, includingPrereleases: draft?.includesPrereleases ?? false)
+			let record = try library.add(preview, includingPrereleases: draft?.includesPrereleases ?? false)
 			prereleaseSettingChanges += 1
+			if preview.source.devSourceURL != nil {
+				Task {
+					await library.readDevBuilds(of: record)
+					devBuildChanges += 1
+				}
+			}
 			lastAddedLink = draft?.linkedApp == nil ? nil : draft?.link
 			draft = nil
 		} catch {
@@ -313,6 +342,8 @@ final class SourcesModel {
 		refreshing = task
 		isRefreshing = true
 		await task.value
+		// Each source's Dev builds may have come or gone.
+		devBuildChanges += 1
 		guard number == refreshCount else { return }
 		refreshing = nil
 		isRefreshing = false

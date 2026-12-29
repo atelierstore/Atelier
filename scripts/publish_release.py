@@ -6,6 +6,17 @@ a screenshot that isn't there yet; screenshots it no longer lists are removed
 after it. The branch only holds what the source serves, so release commits
 never land on main; the first release creates it.
 
+`dev` publishes main's newest build for Atelier's team only, as Dev, in the
+private repo DEV_REPO: a GitHub pre-release tagged `dev` that holds its
+unsigned IPA as Atelier-dev-<build>.ipa, and DEV_PATH on that repo's main
+branch, a source with only Dev. It names DEV_PATH as atelierDevSource in
+source.json, as the template does, and Atelier reads it through the user's
+GitHub account, so only people who can read DEV_REPO see Dev. Dev comes once
+the app has changed since the last release, and a new build replaces it once
+the app has changed since Dev's own build. Its What's New lists those
+changes' pull requests. Atelier shows Dev only while it's newer than every
+release, so a release leaves DEV_PATH as it is.
+
 A release starts with its notes, release/notes/<tag>.md: once they're on main,
 `tag` creates the tag on the commit that last changed them, and the release
 workflow (.github/workflows/release.yml) builds and publishes the tag. The
@@ -22,11 +33,13 @@ releases, tags and commits: in GitHub Actions, the workflow's own token with
 `contents: write`; elsewhere, a fine-grained token. It comes from the
 GITHUB_TOKEN environment variable (or GITHUB_RELEASES_TOKEN), never the
 command line, so it stays out of build logs. check-notes only reads the git
-history and needs no token. In GitHub Actions, tag also writes the tag it
+history and needs no token. dev also needs DEV_TOKEN, a fine-grained token
+with Contents read and write on DEV_REPO only, and does nothing without it. In GitHub Actions, tag also writes the tag it
 created to the step's outputs, as `tag`.
 
 Usage:
   python3 scripts/publish_release.py check-notes [--notes release/notes] [--main origin/main] [--pr N]
+  python3 scripts/publish_release.py dev --repo OWNER/NAME [--dev-repo OWNER/NAME] --commit SHA --ipa Atelier-unsigned.ipa
   python3 scripts/publish_release.py tag --repo OWNER/NAME [--notes release/notes]
   python3 scripts/publish_release.py fetch-source --repo OWNER/NAME --output published.json
   python3 scripts/publish_release.py release-notes --repo OWNER/NAME --tag v0.1.0 --output notes.md
@@ -56,6 +69,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import update_source
+
 API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
 # Atelier reads its own source at SOURCE_BRANCH/SOURCE_PATH to update itself
@@ -69,6 +84,20 @@ ICON_PATH = "icon.png"
 # SOURCE_BRANCH and SCREENSHOTS_PATH make up the --screenshots-url the
 # release workflow gives update_source.py.
 SCREENSHOTS_PATH = "screenshots"
+# Main's newest build, as Dev, for Atelier's team: the private repo whose
+# release DEV_TAG has its IPAs, and DEV_PATH on its DEV_BRANCH, which
+# release/source-template.json names as atelierDevSource. Atelier reads it
+# there with the user's GitHub account (SourceLibrary in the app).
+DEV_REPO = "atelierstore/atelier-dev"
+DEV_BRANCH = "main"
+DEV_TAG = "dev"
+DEV_PATH = "dev.json"
+# How many of Dev's IPAs its release keeps: the newest, and the one before
+# for an Atelier that's downloading it as DEV_PATH moves on.
+DEV_IPAS = 2
+# Files that don't go into the app, as the Atelier workflow's plan names them,
+# with all of scripts/: the unsigned IPA Dev is doesn't depend on them.
+NOT_APP = re.compile(r"^(docs/|release/|design/|spike/|infra/|\.github/|scripts/|README\.md$)")
 NOTES_DIR = "release/notes"
 # The next release's notes, which pull requests add their lines to as they're
 # merged, and which become release/notes/<tag>.md when it's released. Not
@@ -110,14 +139,37 @@ def checked(status, payload, what, ok=(200, 201)):
     return json.loads(payload) if payload else None
 
 
-def fetch_file(repo, path, token):
-    """A file on SOURCE_BRANCH and its blob SHA, or (None, None) when it or the
+def fetch_file(repo, path, token, branch=SOURCE_BRANCH):
+    """A file on the branch and its blob SHA, or (None, None) when it or the
     branch doesn't exist."""
-    status, payload = request("GET", f"{API}/repos/{repo}/contents/{path}?ref={SOURCE_BRANCH}", token)
+    status, payload = request("GET", f"{API}/repos/{repo}/contents/{path}?ref={branch}", token)
     if status == 404:
         return None, None
     file = checked(status, payload, f"reading {path}")
     return base64.b64decode(file["content"]), file["sha"]
+
+
+def swap_file(repo, path, write, message, token, branch=SOURCE_BRANCH, tries=3):
+    """Commits `write(current)` over the file on the branch, unless it's the
+    same, and only over the content it was given: when another run commits
+    the file in between, GitHub refuses, and it starts again with theirs.
+    Returns what it wrote, or None when nothing changed."""
+    for attempt in range(tries):
+        current, sha = fetch_file(repo, path, token, branch)
+        content = write(current)
+        if content == current:
+            return None
+        body = {
+            "message": message,
+            "content": base64.b64encode(content).decode(),
+            "branch": branch,
+            **({"sha": sha} if sha else {}),
+        }
+        status, payload = request("PUT", f"{API}/repos/{repo}/contents/{path}", token, body)
+        if status in (409, 422) and attempt < tries - 1:
+            continue
+        checked(status, payload, f"writing {path}")
+        return content
 
 
 def put_file(repo, path, content, message, token):
@@ -361,8 +413,8 @@ def release_for(repo, tag, token, notes):
     return checked(*request("POST", f"{API}/repos/{repo}/releases", token, body), f"creating release {tag}")
 
 
-def upload(repo, release, ipa, token):
-    name = pathlib.Path(ipa).name
+def upload(repo, release, ipa, token, name=None):
+    name = name or pathlib.Path(ipa).name
     for asset in release.get("assets", []):
         if asset["name"] == name:
             checked(*request("DELETE", f"{API}/repos/{repo}/releases/assets/{asset['id']}", token),
@@ -387,6 +439,120 @@ def publish(repo, tag, ipa, source, token, notes=None, icon=None, screenshots=No
         delete_file(repo, f"{SCREENSHOTS_PATH}/{name}", sha, message, token)
     print(f"Updated {SOURCE_PATH}: https://raw.githubusercontent.com/{repo}/{SOURCE_BRANCH}/{SOURCE_PATH}")
     print(f"Release: {release['html_url']}")
+
+
+def app_changed(directory, since, until):
+    """Whether anything that goes into the app changed from `since` to
+    `until`; also when `since` isn't in the history."""
+    try:
+        files = git(directory, "diff", "--name-only", "--no-renames", since, until).splitlines()
+    except Error:
+        return True
+    return any(not NOT_APP.match(path) for path in files)
+
+
+def app_changes(directory, since, until):
+    """The pull requests merged into main from `since` to `until` that change
+    the app, oldest first, each as (number, title): a merge's title is the
+    first line of its message's body, as GitHub writes it; a squashed
+    commit's, its subject without the number. Commits pushed to main
+    directly have no number."""
+    changes = []
+    log = git(directory, "log", "--first-parent", "--reverse", "--format=%H%x1f%s%x1f%b%x1e", f"{since}..{until}")
+    for record in filter(None, (record.strip() for record in log.split("\x1e"))):
+        commit, subject, body = (record.split("\x1f") + ["", ""])[:3]
+        if not app_changed(directory, f"{commit}^1", commit):
+            continue
+        match = PULL_REQUEST.search(subject)
+        if match and match.group(1):
+            title = next((line.strip() for line in body.splitlines() if line.strip()), subject)
+        else:
+            title = PULL_REQUEST.sub("", subject).strip()
+        changes.append((int(match.group(1) or match.group(2)) if match else None, title))
+    return changes
+
+
+def last_release(directory, until):
+    """The last release's tag before `until`, or None."""
+    try:
+        return git(directory, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*.[0-9]*.[0-9]*", until)
+    except Error:
+        return None
+
+
+def dev_notes(changes, release):
+    """Dev's What's New: what's new in it since the last release, one pull
+    request a line, as plain text for the source. Atelier shows its date
+    next to it."""
+    lines = [f"The newest build of main, not yet tried on an iPhone. New since {release.removeprefix('v')}:"
+             if release else "The newest build of main, not yet tried on an iPhone."]
+    lines += [f"• {title} (#{number})" if number else f"• {title}" for number, title in changes]
+    return "\n".join(lines)
+
+
+def dev_release(repo, notes, token):
+    """Dev's GitHub release, a pre-release that's never the latest, with
+    `notes`. Its tag, made with it, stays on the repo's first commit: the
+    commit Dev is built from is in another repo."""
+    details = {"name": "Atelier Dev", "body": notes, "prerelease": True, "make_latest": "false"}
+    status, payload = request("GET", f"{API}/repos/{repo}/releases/tags/{DEV_TAG}", token)
+    if status == 404:
+        body = {"tag_name": DEV_TAG, "target_commitish": DEV_BRANCH, **details}
+        return checked(*request("POST", f"{API}/repos/{repo}/releases", token, body), f"creating release {DEV_TAG}")
+    release = checked(status, payload, f"looking up release {DEV_TAG}")
+    updated = checked(*request("PATCH", f"{API}/repos/{repo}/releases/{release['id']}", token, details),
+                      f"updating release {DEV_TAG}")
+    return {**release, **updated}
+
+
+def name_dev_source(repo, token):
+    """Names DEV_PATH in source.json as the template does, for a source
+    published before the template named it."""
+    address = json.loads(update_source.TEMPLATE.read_text()).get("atelierDevSource")
+    if not address:
+        raise Error(f"{update_source.TEMPLATE.name} has no atelierDevSource")
+    def write(current):
+        if current is None:
+            raise Error(f"{repo} has no {SOURCE_PATH} yet: Dev comes after the first release")
+        return update_source.dumps(update_source.naming_dev_source(json.loads(current), address)).encode()
+    if swap_file(repo, SOURCE_PATH, write, "Atelier's Dev builds, for its team", token):
+        print(f"Named {address} in {SOURCE_PATH}.")
+
+
+def publish_dev(repo, dev_repo, commit, ipa, token, dev_token, directory="."):
+    """Publishes main's build at `commit` as Dev in `dev_repo`, unless the
+    app hasn't changed since the last release, or since Dev's own build.
+    `token` writes to `repo`, and `dev_token` to `dev_repo`."""
+    name_dev_source(repo, token)
+    release_tag = last_release(directory, commit)
+    changes = app_changes(directory, release_tag, commit) if release_tag else []
+    if release_tag and not changes:
+        print(f"Nothing in the app changed since {release_tag}: no Dev.")
+        return None
+    published, _ = fetch_file(dev_repo, DEV_PATH, dev_token, DEV_BRANCH)
+    previous = json.loads(published).get("atelierCommit") if published else None
+    if previous and not app_changed(directory, previous, commit):
+        print(f"Nothing in the app changed since Dev's build, {previous[:7]}: Dev stays as it is.")
+        return None
+    source_json, _ = fetch_file(repo, SOURCE_PATH, token)
+    notes = dev_notes(changes, release_tag)
+    release = dev_release(dev_repo, notes, dev_token)
+    build = update_source.app_info(ipa).get("CFBundleVersion")
+    name = f"Atelier-dev-{build}.ipa"
+    download_url = upload(dev_repo, release, ipa, dev_token, name=name)
+    print(f"Uploaded {download_url}")
+    entry = update_source.dev_entry(ipa, download_url, notes)
+    dev = update_source.dumps(update_source.dev_source(json.loads(source_json), entry, commit)).encode()
+    swap_file(dev_repo, DEV_PATH, lambda current: dev, f"Atelier Dev, build {build}", dev_token, DEV_BRANCH)
+    print(f"Updated {DEV_PATH}: https://raw.githubusercontent.com/{dev_repo}/{DEV_BRANCH}/{DEV_PATH}")
+    # The ones before, but the newest, once DEV_PATH no longer lists them.
+    older = sorted((asset for asset in release.get("assets", []) if asset["name"] != name),
+                   key=lambda asset: asset.get("created_at", ""), reverse=True)
+    for asset in older[DEV_IPAS - 1:]:
+        checked(*request("DELETE", f"{API}/repos/{dev_repo}/releases/assets/{asset['id']}", dev_token),
+                f"removing {asset['name']}", ok=(204,))
+    print(f"Release: {release['html_url']}")
+    return entry
 
 
 def step_output(name, value):
@@ -422,6 +588,11 @@ def main(argv=None):
     pub.add_argument("--icon", help=f"published as {ICON_PATH} when it changed")
     pub.add_argument("--screenshots", help=f"a folder whose PNGs are published in {SCREENSHOTS_PATH}/, "
                                            "where the ones it no longer has are removed")
+    dev = commands.add_parser("dev")
+    dev.add_argument("--repo", required=True, help=f"the repo whose {SOURCE_PATH} names Dev")
+    dev.add_argument("--dev-repo", default=DEV_REPO, help=f"the private repo Dev goes in (default {DEV_REPO})")
+    dev.add_argument("--commit", required=True, help="main's commit the IPA was built from")
+    dev.add_argument("--ipa", required=True, help="its unsigned IPA")
     args = parser.parse_args(argv)
 
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GITHUB_RELEASES_TOKEN")
@@ -464,6 +635,13 @@ def main(argv=None):
                 print(f"{args.repo} has no {SOURCE_PATH} yet: this is the first release.")
             else:
                 pathlib.Path(args.output).write_bytes(content)
+        elif args.command == "dev":
+            dev_token = os.environ.get("DEV_TOKEN")
+            if not dev_token:
+                print(f"DEV_TOKEN isn't set, so there's no Dev: it needs a token that can write to {args.dev_repo} "
+                      "(docs/install.md).")
+                return 0
+            publish_dev(args.repo, args.dev_repo, args.commit, args.ipa, token, dev_token)
         elif args.command == "release-notes":
             text = release_notes(args.repo, args.tag, token)
             if text:
@@ -471,7 +649,7 @@ def main(argv=None):
         else:
             notes = pathlib.Path(args.notes).read_text() if args.notes else None
             publish(args.repo, args.tag, args.ipa, args.source, token, notes, args.icon, args.screenshots)
-    except Error as error:
+    except (Error, update_source.Error) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0

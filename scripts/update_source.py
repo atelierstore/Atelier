@@ -34,6 +34,12 @@ Usage:
 lists version 0.1.0, which the IPA must have (iOS wants plain numbers there,
 and AltStore checks the IPA against the source), shown as 0.1.0-alpha
 (marketingVersion), with the app marked beta while it's the newest release.
+
+Main's newest build goes elsewhere, as Dev, for Atelier's team only:
+publish_release.py's dev command lists it in dev.json (dev_entry and
+dev_source), in the private repo the template's atelierDevSource names.
+Atelier reads it through the user's GitHub account, so only people who can
+read that repo see it, and only while it's newer than every release.
 """
 
 import argparse
@@ -52,6 +58,11 @@ import zipfile
 # (SelfUpdate.sourceBundleID in the app, #24), and builds already installed
 # keep looking for it. JSON takes no comments, so it's noted here.
 TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "release" / "source-template.json"
+SELF_BUNDLE_ID = "com.atelier.app"
+# What Atelier shows for main's newest build, in place of its version and
+# build number: the build keeps the last release's version and has a higher
+# build number, so Atelier offers it as an update all the same.
+DEV_NAME = "Dev"
 INFO_PLIST = re.compile(r"^Payload/[^/]+\.app/Info\.plist$")
 PNG = b"\x89PNG\r\n\x1a\n"
 # A screenshot's name goes into its URL as it is.
@@ -205,6 +216,70 @@ def update(template, published, ipa, release, download_url, notes=None, date=Non
     return source
 
 
+def dev_entry(ipa, download_url, notes, date=None):
+    """Main's build as dev.json lists it: named Dev, with the IPA's version
+    and build number, size and SHA-256, and `notes` as its What's New."""
+    info = app_info(ipa)
+    version = info.get("CFBundleShortVersionString")
+    build = str(info.get("CFBundleVersion", ""))
+    if not version or not build:
+        raise Error(f"{ipa} has no version or build number")
+    if info.get("CFBundleIdentifier") != SELF_BUNDLE_ID:
+        raise Error(f"{ipa} is {info.get('CFBundleIdentifier')}, not {SELF_BUNDLE_ID}")
+    if not download_url.startswith("https://"):
+        raise Error(f"download URL isn't https: {download_url}")
+    entry = {
+        "version": version,
+        "marketingVersion": DEV_NAME,
+        "buildVersion": build,
+        "date": date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "localizedDescription": notes,
+        "downloadURL": download_url,
+        "size": pathlib.Path(ipa).stat().st_size,
+        "sha256": sha256(ipa),
+    }
+    if info.get("MinimumOSVersion"):
+        entry["minOSVersion"] = info["MinimumOSVersion"]
+    return entry
+
+
+def dev_source(source, entry, commit):
+    """dev.json: a source with Atelier as `source` lists it, but with `entry`
+    its only version, and the commit it's built from (atelierCommit), which
+    the next build is compared with. Atelier adds its versions to the app
+    source.json lists."""
+    apps = [app for app in source.get("apps", []) if app.get("bundleIdentifier") == SELF_BUNDLE_ID]
+    if len(apps) != 1:
+        raise Error(f"the source has no app with bundle ID {SELF_BUNDLE_ID}")
+    app = {key: value for key, value in apps[0].items() if key != "versions"}
+    app["versions"] = [entry]
+    return {
+        "name": f"{source.get('name', 'Atelier')} {DEV_NAME}",
+        **({"identifier": f"{source['identifier']}.dev"} if source.get("identifier") else {}),
+        "atelierCommit": commit,
+        "apps": [app],
+    }
+
+
+def naming_dev_source(source, address):
+    """`source` with atelierDevSource set to `address`, where the template
+    has it: before the apps."""
+    if source.get("atelierDevSource") == address:
+        return source
+    named = {}
+    for key, value in source.items():
+        if key == "apps":
+            named["atelierDevSource"] = address
+        if key != "atelierDevSource":
+            named[key] = value
+    named.setdefault("atelierDevSource", address)
+    return named
+
+
+def dumps(source):
+    return json.dumps(source, indent=2, ensure_ascii=False) + "\n"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--ipa", required=True)
@@ -233,7 +308,7 @@ def main(argv=None):
     except Error as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    pathlib.Path(args.output).write_text(json.dumps(source, indent=2, ensure_ascii=False) + "\n")
+    pathlib.Path(args.output).write_text(dumps(source))
     return 0
 
 

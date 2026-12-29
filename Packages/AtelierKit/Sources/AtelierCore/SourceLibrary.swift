@@ -54,6 +54,11 @@ public final class SourceLibrary {
 	private let gitHub: GitHubSource
 	/// Which sources list their betas (#104).
 	private let prereleases: PrereleasePreferences
+	/// Which sources list their team's Dev builds.
+	private let devBuilds: DevBuildPreferences
+	/// The Dev builds each source's team keeps, as the last refresh read
+	/// them.
+	private let devSources: DevSourceCache
 	private let now: () -> Date
 
 	public init(
@@ -61,12 +66,16 @@ public final class SourceLibrary {
 		fetcher: SourceFetcher = SourceFetcher(),
 		gitHub: GitHubSource = GitHubSource(),
 		prereleases: PrereleasePreferences = PrereleasePreferences(),
+		devBuilds: DevBuildPreferences = DevBuildPreferences(),
+		devSources: DevSourceCache = DevSourceCache(),
 		now: @escaping () -> Date = { Date() }
 	) {
 		self.context = context
 		self.fetcher = fetcher
 		self.gitHub = gitHub
 		self.prereleases = prereleases
+		self.devBuilds = devBuilds
+		self.devSources = devSources
 		self.now = now
 	}
 
@@ -123,7 +132,15 @@ public final class SourceLibrary {
 		apply(preview.fetched, to: record)
 		record.lastRefreshedAt = now()
 		try context.save()
+		// Read by `readDevBuilds(of:)`.
+		try? devSources.setAddress(preview.source.devSourceURL, of: preview.url)
 		return record
+	}
+
+	/// Reads the Dev builds of a source just added, which its next refresh
+	/// would otherwise wait for.
+	public func readDevBuilds(of record: SourceRecord) async {
+		await readDevBuilds(of: record.url)
 	}
 
 	/// Puts in the source at `url` that's there without the user adding it:
@@ -165,7 +182,17 @@ public final class SourceLibrary {
 			result = .failure(Self.needsSignIn(error) ? Problem.gitHubSignIn : error)
 		}
 		// The user may have removed the source while it downloaded.
-		guard let current = try? source(at: url) else { return }
+		guard var current = try? source(at: url) else { return }
+		if case .success(let outcome) = result {
+			// Before the source counts as refreshed, so the catalog built
+			// then has them.
+			await refreshDevBuilds(of: current, after: outcome)
+			guard let stillThere = try? source(at: url) else {
+				devSources.remove(url)
+				return
+			}
+			current = stillThere
+		}
 		switch result {
 		case .success(.fetched(let fetched)):
 			apply(fetched, to: current)
@@ -194,6 +221,8 @@ public final class SourceLibrary {
 		context.delete(record)
 		try context.save()
 		prereleases.set(false, for: url)
+		devBuilds.set(false, for: url)
+		devSources.remove(url)
 	}
 
 	/// Lists the source's betas or not (#104), from the JSON it has, so
@@ -209,6 +238,49 @@ public final class SourceLibrary {
 	public func hasRemovedSource(_ install: InstallRecord) -> Bool {
 		guard let url = install.sourceURL else { return false }
 		return (try? source(at: url)) == nil
+	}
+
+	/// Reads the Dev builds file that the source at `url` names, if it names
+	/// one, through the user's GitHub accounts when it's in a private repo,
+	/// as it usually is: only the source's team can read it. Whatever the
+	/// file can't be read for, the source's Dev builds go, and with them
+	/// its Include Dev Builds switch; except while Atelier can't reach
+	/// GitHub, when they stay as they were.
+	private func refreshDevBuilds(of record: SourceRecord, after outcome: SourceFetcher.Outcome) async {
+		let url = record.url
+		switch outcome {
+		case .fetched(let fetched):
+			try? devSources.setAddress(fetched.parsed.source.devSourceURL, of: url)
+		case .notModified:
+			// Saved before Atelier looked for Dev builds: read once.
+			if !devSources.knowsAddress(of: url) {
+				try? devSources.setAddress((try? record.parsed())?.devSourceURL, of: url)
+			}
+		}
+		await readDevBuilds(of: url)
+	}
+
+	private func readDevBuilds(of url: URL) async {
+		guard let devURL = devSources.address(of: url) else { return }
+		do {
+			// Read whole every time: the file is small, and a 304 would
+			// need its validators kept too.
+			guard case .fetched(let fetched) = try await fetch(devURL, previous: nil) else { return }
+			try devSources.store(fetched.data, for: url)
+		} catch {
+			if !Self.isPassing(error) { devSources.removeBuilds(url) }
+		}
+	}
+
+	/// A failure that says nothing about whether the user may read a file:
+	/// no connection, GitHub's hourly limit or a server's own problem.
+	private static func isPassing(_ error: Error) -> Bool {
+		switch error {
+		case is URLError: true
+		case GitHubAPI.Problem.rateLimited: true
+		case GitHubAPI.Problem.status(let code), SourceFetcher.Problem.status(let code): code == 429 || code >= 500
+		default: false
+		}
 	}
 
 	/// GitHub couldn't find the source's repo without an account, which may

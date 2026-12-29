@@ -426,5 +426,239 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertEqual(self.check_notes(pr=9), 0)
 
 
+DEV_REPO = "owner/dev"
+DEV_API = f"https://api.github.com/repos/{DEV_REPO}"
+DEV_URL = "https://raw.githubusercontent.com/atelierstore/atelier-dev/main/dev.json"
+
+
+def make_ipa(path, version, build):
+    import plistlib
+    import zipfile
+    info = {"CFBundleIdentifier": "com.atelier.app", "CFBundleShortVersionString": version, "CFBundleVersion": build,
+            "MinimumOSVersion": "17.0"}
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("Payload/Atelier.app/Info.plist", plistlib.dumps(info))
+    return path
+
+
+def released_source(named=True):
+    """source.json with the 0.8.1-alpha release, as the last release wrote it."""
+    return {"name": "Atelier", "identifier": "com.atelier.source", **({"atelierDevSource": DEV_URL} if named else {}),
+            "apps": [{"name": "Atelier", "bundleIdentifier": "com.atelier.app", "beta": True, "versions": [
+                {"version": "0.8.1", "marketingVersion": "0.8.1-alpha", "buildVersion": "1195",
+                 "downloadURL": "https://example.com/0.8.1.ipa", "localizedDescription": "Notes."},
+            ]}], "news": []}
+
+
+class DevGitHub:
+    """The public repo's source branch, and the private repo with Dev's
+    release and dev.json on main."""
+
+    def __init__(self, source=None, dev_json=None, dev_release=None, conflicts=0):
+        self.files = {(REPO, "source"): {"source.json": json.dumps(source or released_source()).encode()},
+                      (DEV_REPO, "main"): {"dev.json": json.dumps(dev_json).encode()} if dev_json else {}}
+        self.dev_release = dev_release
+        self.conflicts = conflicts
+        self.uploaded = []
+        self.deleted_assets = []
+        self.calls = []
+
+    def __call__(self, method, url, token, body=None, content_type=None, accept=None):
+        def reply(status, value=None):
+            return status, json.dumps(value).encode() if value is not None else b""
+        path, _, query = url.partition("?")
+        self.calls.append((method, path, token))
+        for repo, api in ((REPO, API), (DEV_REPO, DEV_API)):
+            if path.startswith(f"{api}/contents/"):
+                name = path.removeprefix(f"{api}/contents/")
+                if method == "GET":
+                    files = self.files.get((repo, query.removeprefix("ref=")))
+                    if files is None or name not in files:
+                        return reply(404, {"message": "Not Found"})
+                    return reply(200, {"content": base64.b64encode(files[name]).decode(), "sha": publish_release.blob_sha(files[name])})
+                files = self.files[(repo, body["branch"])]
+                if repo == DEV_REPO and self.conflicts:
+                    self.conflicts -= 1
+                    # Another run wrote it in between.
+                    files[name] = files.get(name, b"{}") + b" "
+                    return reply(409, {"message": "does not match"})
+                if body.get("sha") != (publish_release.blob_sha(files[name]) if name in files else None):
+                    return reply(409, {"message": "does not match"})
+                files[name] = base64.b64decode(body["content"])
+                return reply(200, {})
+        assert path.startswith(DEV_API) or path.startswith(f"https://uploads.github.com/repos/{DEV_REPO}"), url
+        if path == f"{DEV_API}/releases/tags/dev":
+            return reply(200, self.dev_release) if self.dev_release else reply(404, {"message": "Not Found"})
+        if method == "POST" and path == f"{DEV_API}/releases":
+            self.dev_release = {"id": 2, "html_url": "https://github.com/dev", "assets": [], **body}
+            return reply(201, self.dev_release)
+        if method == "PATCH" and path == f"{DEV_API}/releases/2":
+            self.dev_release.update(body)
+            return reply(200, self.dev_release)
+        if method == "POST" and path == f"https://uploads.github.com/repos/{DEV_REPO}/releases/2/assets":
+            name = query.removeprefix("name=")
+            self.uploaded.append(name)
+            return reply(201, {"browser_download_url": f"https://github.com/{DEV_REPO}/releases/download/dev/{name}"})
+        if method == "DELETE" and path.startswith(f"{DEV_API}/releases/assets/"):
+            self.deleted_assets.append(int(path.rsplit("/", 1)[1]))
+            return reply(204)
+        return reply(500, {"unexpected": url})
+
+    @property
+    def source(self):
+        return json.loads(self.files[(REPO, "source")]["source.json"])
+
+    def dev(self):
+        files = self.files[(DEV_REPO, "main")]
+        return json.loads(files["dev.json"]) if "dev.json" in files else None
+
+
+class DevTests(unittest.TestCase):
+    """publish_dev on a git history: the release v0.8.1-alpha, then pull
+    requests merged into main."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = Repo(directory.name)
+        self.repo.commit("Atelier/App.swift", "The app")
+        self.repo.git("tag", "v0.8.1-alpha")
+        self.released = self.repo.git("rev-parse", "HEAD")
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.ipa = make_ipa(pathlib.Path(work.name) / "Atelier-unsigned.ipa", "0.8.1", "1226")
+
+    def merge(self, number, path, title):
+        self.repo.branch(f"pr-{number}", path, title)
+        self.repo.git("merge", "-q", "--no-ff", "-m", f"Merge pull request #{number} from owner/pr-{number}", "-m", title, f"pr-{number}")
+        return self.repo.git("rev-parse", "HEAD")
+
+    def publish(self, github, commit=None):
+        with mock.patch.object(publish_release, "request", github), mock.patch("builtins.print"):
+            return publish_release.publish_dev(REPO, DEV_REPO, commit or self.repo.git("rev-parse", "HEAD"), str(self.ipa),
+                                               "public", "private", self.repo.dir)
+
+    def dev_json(self, commit, build="1224"):
+        return {"name": "Atelier Dev", "atelierCommit": commit, "apps": [{"name": "Atelier", "bundleIdentifier": "com.atelier.app",
+                "versions": [{"version": "0.8.1", "marketingVersion": "Dev", "buildVersion": build,
+                              "downloadURL": f"https://example.com/{build}.ipa"}]}]}
+
+    def test_app_changes_are_the_pull_requests_that_change_the_app(self):
+        self.merge(76, "Atelier/Copy.swift", "Install a copy, and re-sign Atelier from it")
+        self.merge(78, "infra/website/loopback.yaml", "Website: the loopback profile")
+        self.merge(79, "Packages/Kit/VPN.swift", "Direct installs with any loopback VPN")
+        self.repo.branch("squashed", "Atelier/Fix.swift", "fix")
+        self.repo.git("merge", "-q", "--squash", "squashed")
+        self.repo.git("commit", "-q", "-m", "Sources: a source in a GitHub release (#80)")
+        self.merge(81, "release/notes/next.md", "Notes")
+        changes = publish_release.app_changes(self.repo.dir, "v0.8.1-alpha", "HEAD")
+        self.assertEqual(changes, [
+            (76, "Install a copy, and re-sign Atelier from it"),
+            (79, "Direct installs with any loopback VPN"),
+            (80, "Sources: a source in a GitHub release"),
+        ])
+
+    def test_dev_notes_list_what_s_new_since_the_release_without_a_date(self):
+        self.assertEqual(publish_release.dev_notes([(76, "Install a copy"), (None, "Pushed to main")], "v0.8.1-alpha"),
+                         "The newest build of main, not yet tried on an iPhone. New since 0.8.1-alpha:\n"
+                         "• Install a copy (#76)\n• Pushed to main")
+
+    def test_first_dev_goes_in_the_private_repo(self):
+        commit = self.merge(76, "Atelier/Copy.swift", "Install a copy")
+        github = DevGitHub()
+        entry = self.publish(github)
+        self.assertEqual(github.uploaded, ["Atelier-dev-1226.ipa"])
+        release = github.dev_release
+        self.assertEqual((release["tag_name"], release["target_commitish"], release["name"], release["prerelease"], release["make_latest"]),
+                         ("dev", "main", "Atelier Dev", True, "false"))
+        self.assertIn("• Install a copy (#76)", release["body"])
+        dev = github.dev()
+        self.assertEqual(dev["atelierCommit"], commit)
+        [app] = dev["apps"]
+        self.assertEqual(app["bundleIdentifier"], "com.atelier.app")
+        self.assertEqual(app["versions"], [entry])
+        self.assertEqual((entry["marketingVersion"], entry["buildVersion"]), ("Dev", "1226"))
+        self.assertEqual(entry["downloadURL"], f"https://github.com/{DEV_REPO}/releases/download/dev/Atelier-dev-1226.ipa")
+        self.assertEqual(github.source, released_source(), "source.json stays releases only")
+        writes = [(method, path) for method, path, _ in github.calls if method in ("PUT", "PATCH", "POST")]
+        self.assertLess(writes.index(("POST", f"https://uploads.github.com/repos/{DEV_REPO}/releases/2/assets")),
+                        writes.index(("PUT", f"{DEV_API}/contents/dev.json")), "dev.json never lists an IPA that isn't there")
+        self.assertEqual({token for method, path, token in github.calls if path.startswith(API)}, {"public"})
+        self.assertEqual({token for method, path, token in github.calls if not path.startswith(API)}, {"private"},
+                         "only the Dev token reaches the private repo")
+
+    def test_source_json_published_before_gets_atelier_dev_source(self):
+        self.merge(76, "Atelier/Copy.swift", "Install a copy")
+        github = DevGitHub(source=released_source(named=False))
+        self.publish(github)
+        self.assertEqual(github.source["atelierDevSource"], DEV_URL)
+        self.assertEqual(list(github.source), list(released_source()))
+        again = len([call for call in github.calls if call[0] == "PUT" and call[1].startswith(API)])
+        self.publish(github)
+        self.assertEqual(len([call for call in github.calls if call[0] == "PUT" and call[1].startswith(API)]), again,
+                         "named once")
+
+    def test_a_new_build_replaces_dev_and_keeps_one_ipa_before_it(self):
+        built = self.merge(76, "Atelier/Copy.swift", "Install a copy")
+        commit = self.merge(79, "Atelier/VPN.swift", "Any loopback VPN")
+        old = {"id": 2, "html_url": "x", "assets": [
+            {"id": 10, "name": "Atelier-dev-1220.ipa", "created_at": "2026-12-27T10:00:00Z"},
+            {"id": 11, "name": "Atelier-dev-1224.ipa", "created_at": "2026-12-28T10:00:00Z"},
+        ]}
+        github = DevGitHub(dev_json=self.dev_json(built), dev_release=old)
+        self.publish(github)
+        self.assertEqual(github.deleted_assets, [10], "the one before stays, for an Atelier still downloading it")
+        methods = [(method, path) for method, path, _ in github.calls]
+        self.assertIn(("PATCH", f"{DEV_API}/releases/2"), methods)
+        self.assertNotIn(("POST", f"{DEV_API}/releases"), methods)
+        dev = github.dev()
+        self.assertEqual(dev["atelierCommit"], commit)
+        [version] = dev["apps"][0]["versions"]
+        self.assertEqual(version["buildVersion"], "1226")
+        self.assertIn("• Install a copy (#76)\n• Any loopback VPN (#79)", version["localizedDescription"])
+
+    def test_dev_stays_when_the_app_didn_t_change_since_its_build(self):
+        built = self.merge(76, "Atelier/Copy.swift", "Install a copy")
+        self.merge(77, "docs/install.md", "Docs")
+        github = DevGitHub(dev_json=self.dev_json(built), dev_release={"id": 2, "html_url": "x", "assets": []})
+        before = github.dev()
+        self.assertIsNone(self.publish(github))
+        self.assertEqual(github.dev(), before)
+        self.assertEqual(github.uploaded, [])
+
+    def test_a_build_from_a_commit_main_no_longer_has_is_replaced(self):
+        self.merge(76, "Atelier/Copy.swift", "Install a copy")
+        github = DevGitHub(dev_json=self.dev_json("0" * 40))
+        self.publish(github)
+        self.assertEqual(github.uploaded, ["Atelier-dev-1226.ipa"])
+
+    def test_no_dev_while_the_app_didn_t_change_since_the_release(self):
+        self.merge(77, "docs/install.md", "Docs")
+        github = DevGitHub()
+        self.assertIsNone(self.publish(github))
+        self.assertEqual((github.uploaded, github.dev(), github.dev_release), ([], None, None))
+        self.assertIsNone(self.publish(github, self.released), "nor on the release's own commit")
+
+    def test_dev_json_is_written_again_when_another_run_wrote_it_in_between(self):
+        self.merge(76, "Atelier/Copy.swift", "Install a copy")
+        github = DevGitHub(conflicts=1)
+        self.publish(github)
+        self.assertEqual(github.dev()["apps"][0]["versions"][0]["buildVersion"], "1226")
+        puts = [call for call in github.calls if call[:2] == ("PUT", f"{DEV_API}/contents/dev.json")]
+        self.assertEqual(len(puts), 2)
+
+    def test_dev_on_the_command_line(self):
+        with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "public", "DEV_TOKEN": "private"}), \
+                mock.patch.object(publish_release, "publish_dev") as publish_dev:
+            self.assertEqual(publish_release.main(["dev", "--repo", REPO, "--commit", "abc", "--ipa", str(self.ipa)]), 0)
+        publish_dev.assert_called_once_with(REPO, "atelierstore/atelier-dev", "abc", str(self.ipa), "public", "private")
+
+    def test_no_dev_without_its_token(self):
+        with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "public"}, clear=True), \
+                mock.patch.object(publish_release, "publish_dev") as publish_dev, mock.patch("builtins.print"):
+            self.assertEqual(publish_release.main(["dev", "--repo", REPO, "--commit", "abc", "--ipa", str(self.ipa)]), 0)
+        publish_dev.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

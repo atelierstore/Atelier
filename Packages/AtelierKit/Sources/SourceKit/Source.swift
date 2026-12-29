@@ -29,6 +29,11 @@ public struct Source: Equatable, Sendable {
 	public var apps: [SourceApp]
 	/// In the source's order; the spec says to show them newest first.
 	public var news: [NewsItem]
+	/// Where the source's team keeps its Dev builds: a second source file,
+	/// usually in a private GitHub repo, so that only the people who can
+	/// read that repo can include them (`atelierDevSource`). Not in the
+	/// spec; see `addingDevBuilds(from:)`.
+	public var devSourceURL: URL?
 
 	public init(
 		name: String,
@@ -44,7 +49,8 @@ public struct Source: Equatable, Sendable {
 		isNSFW: Bool = false,
 		featuredAppIDs: [String] = [],
 		apps: [SourceApp] = [],
-		news: [NewsItem] = []
+		news: [NewsItem] = [],
+		devSourceURL: URL? = nil
 	) {
 		self.name = name
 		self.identifier = identifier
@@ -60,6 +66,7 @@ public struct Source: Equatable, Sendable {
 		self.featuredAppIDs = featuredAppIDs
 		self.apps = apps
 		self.news = news
+		self.devSourceURL = devSourceURL
 	}
 
 	/// The first app with this bundle ID.

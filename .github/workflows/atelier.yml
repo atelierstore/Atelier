@@ -4,7 +4,8 @@ name: Atelier
 # push to main: the Workers' and the release scripts' tests on Linux, and on a
 # Mac the package tests, an unsigned IPA and a copy signed with the Signulous
 # certificate (build.yml). Main's builds also keep the caches the pull
-# requests' builds start from.
+# requests' builds start from, and publish the unsigned IPA as Dev for
+# Atelier's team, in the private repo atelierstore/atelier-dev.
 #
 # GitHub's standard runners, macOS included, are free and have no monthly
 # minute cap in a public repo. In a private one Actions counts each macOS
@@ -137,3 +138,48 @@ jobs:
       SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
       SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
       SIGNING_PROFILE_BASE64: ${{ secrets.SIGNING_PROFILE_BASE64 }}
+
+  # Main's build as Dev, for Atelier's team (scripts/publish_release.py dev):
+  # its unsigned IPA on the GitHub pre-release `dev` of the private repo
+  # atelierstore/atelier-dev, and dev.json on that repo's main branch, which
+  # source.json names as atelierDevSource. Atelier reads it with the user's
+  # GitHub account, so only people who can read that repo get Dev. Also when
+  # only signing failed, as Dev is the unsigned IPA. Not from a private copy
+  # of the repo, which doesn't publish. It needs the secret DEV_TOKEN, a
+  # fine-grained token with Contents read and write on atelier-dev only, and
+  # does nothing without it (docs/install.md).
+  dev:
+    name: Publish it as Dev
+    needs: [checks, build]
+    if: >-
+      !cancelled() && needs.checks.result == 'success' && needs.build.outputs.kept == 'true'
+      && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    # One at a time, so dev.json ends with main's newest build.
+    concurrency:
+      group: dev
+      cancel-in-progress: false
+    # It names dev.json in source.json on the source branch, and runs
+    # nothing but the release scripts.
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Dev's What's New goes back to the last release, and dev.json says
+          # which commit Dev was built from.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get the IPA
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Atelier-unsigned.ipa
+          path: .
+
+      - name: Publish it as Dev
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEV_TOKEN: ${{ secrets.DEV_TOKEN }}
+        run: python3 scripts/publish_release.py dev --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --ipa Atelier-unsigned.ipa
