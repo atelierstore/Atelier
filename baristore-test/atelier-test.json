@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "app.atelierstore.atelier-test",
+  "name": "Atelier (test)",
+  "author": "Atelier",
+  "version": "0.0.1",
+  "minBariStore": "1.6.0",
+  "requests": ["pairing", "certificate"]
+}
