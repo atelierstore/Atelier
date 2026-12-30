@@ -37,9 +37,11 @@ and AltStore checks the IPA against the source), shown as 0.1.0-alpha
 
 Main's newest build goes elsewhere, as Dev, for Atelier's team only:
 publish_release.py's dev command lists it in dev.json (dev_entry and
-dev_source), in the private repo the template's atelierDevSource names.
-Atelier reads it through the user's GitHub account, so only people who can
-read that repo see it, and only while it's newer than every release.
+dev_source), in a private repo, with atelierDevFor naming source.json as the
+source it's a Dev build for. Atelier reads it through the user's GitHub
+account, so only people who can read that repo see it, and only while it's
+newer than every release. Builds from before Dev sources find dev.json
+through the template's atelierDevSource instead.
 """
 
 import argparse
@@ -243,15 +245,20 @@ def dev_entry(ipa, download_url, notes, date=None):
     return entry
 
 
-def dev_source(source, entry, commit):
+def dev_source(source, entry, commit, address):
     """dev.json: a source with Atelier as `source` lists it, but with `entry`
     its only version, and the commit it's built from (atelierCommit), which
-    the next build is compared with. Atelier adds its versions to the app
-    source.json lists."""
+    the next build is compared with. Atelier's app names `address`, where
+    `source` is served, in atelierDevFor: Atelier adds its versions to the
+    app that source lists, and takes Dev builds for its own source from this
+    dev.json only."""
+    if not address.startswith("https://"):
+        raise Error(f"the source's address isn't https: {address}")
     apps = [app for app in source.get("apps", []) if app.get("bundleIdentifier") == SELF_BUNDLE_ID]
     if len(apps) != 1:
         raise Error(f"the source has no app with bundle ID {SELF_BUNDLE_ID}")
-    app = {key: value for key, value in apps[0].items() if key != "versions"}
+    app = {key: value for key, value in apps[0].items() if key not in ("versions", "atelierDevFor")}
+    app["atelierDevFor"] = [address]
     app["versions"] = [entry]
     return {
         "name": f"{source.get('name', 'Atelier')} {DEV_NAME}",
@@ -259,6 +266,22 @@ def dev_source(source, entry, commit):
         "atelierCommit": commit,
         "apps": [app],
     }
+
+
+def naming_dev_for(dev, address):
+    """dev.json with Atelier's app naming `address` in atelierDevFor, as
+    dev_source writes it, for a Dev published before it did; the same dev
+    when it already does."""
+    if all(app.get("atelierDevFor") == [address]
+           for app in dev.get("apps", []) if app.get("bundleIdentifier") == SELF_BUNDLE_ID):
+        return dev
+    apps = []
+    for app in dev.get("apps", []):
+        if app.get("bundleIdentifier") == SELF_BUNDLE_ID:
+            app = {key: value for key, value in app.items() if key not in ("versions", "atelierDevFor")} \
+                | {"atelierDevFor": [address], "versions": app.get("versions", [])}
+        apps.append(app)
+    return {**dev, "apps": apps}
 
 
 def naming_dev_source(source, address):

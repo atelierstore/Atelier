@@ -9,9 +9,11 @@ never land on main; the first release creates it.
 `dev` publishes main's newest build for Atelier's team only, as Dev, in the
 private repo DEV_REPO: a GitHub pre-release tagged `dev` that holds its
 unsigned IPA as Atelier-dev-<build>.ipa, and DEV_PATH on that repo's main
-branch, a source with only Dev. It names DEV_PATH as atelierDevSource in
-source.json, as the template does, and Atelier reads it through the user's
-GitHub account, so only people who can read DEV_REPO see Dev. Dev comes once
+branch, a source with only Dev, whose app names source.json in
+atelierDevFor. Atelier reads it through the user's GitHub account, so only
+people who can read DEV_REPO see Dev. It also names DEV_PATH as
+atelierDevSource in source.json, as the template does, for builds from
+before Dev sources. Dev comes once
 the app has changed since the last release, and a new build replaces it once
 the app has changed since Dev's own build. Its What's New lists those
 changes' pull requests. Atelier shows Dev only while it's newer than every
@@ -85,9 +87,11 @@ ICON_PATH = "icon.png"
 # release workflow gives update_source.py.
 SCREENSHOTS_PATH = "screenshots"
 # Main's newest build, as Dev, for Atelier's team: the private repo whose
-# release DEV_TAG has its IPAs, and DEV_PATH on its DEV_BRANCH, which
-# release/source-template.json names as atelierDevSource. Atelier reads it
-# there with the user's GitHub account (SourceLibrary in the app).
+# release DEV_TAG has its IPAs, and DEV_PATH on its DEV_BRANCH, a Dev source
+# whose app names source.json in atelierDevFor; Atelier takes Dev builds for
+# its own source from there only. release/source-template.json also names it
+# as atelierDevSource, for builds from before Dev sources. Atelier reads it
+# with the user's GitHub account (SourceLibrary in the app).
 DEV_REPO = "atelierstore/atelier-dev"
 DEV_BRANCH = "main"
 DEV_TAG = "dev"
@@ -529,10 +533,15 @@ def publish_dev(repo, dev_repo, commit, ipa, token, dev_token, directory="."):
     if release_tag and not changes:
         print(f"Nothing in the app changed since {release_tag}: no Dev.")
         return None
+    address = f"https://raw.githubusercontent.com/{repo}/{SOURCE_BRANCH}/{SOURCE_PATH}"
     published, _ = fetch_file(dev_repo, DEV_PATH, dev_token, DEV_BRANCH)
     previous = json.loads(published).get("atelierCommit") if published else None
     if previous and not app_changed(directory, previous, commit):
         print(f"Nothing in the app changed since Dev's build, {previous[:7]}: Dev stays as it is.")
+        def naming(current):
+            return update_source.dumps(update_source.naming_dev_for(json.loads(current), address)).encode() if current else current
+        if swap_file(dev_repo, DEV_PATH, naming, "Atelier Dev names its source", dev_token, DEV_BRANCH):
+            print(f"Named {address} in {DEV_PATH}.")
         return None
     source_json, _ = fetch_file(repo, SOURCE_PATH, token)
     notes = dev_notes(changes, release_tag)
@@ -542,7 +551,7 @@ def publish_dev(repo, dev_repo, commit, ipa, token, dev_token, directory="."):
     download_url = upload(dev_repo, release, ipa, dev_token, name=name)
     print(f"Uploaded {download_url}")
     entry = update_source.dev_entry(ipa, download_url, notes)
-    dev = update_source.dumps(update_source.dev_source(json.loads(source_json), entry, commit)).encode()
+    dev = update_source.dumps(update_source.dev_source(json.loads(source_json), entry, commit, address)).encode()
     swap_file(dev_repo, DEV_PATH, lambda current: dev, f"Atelier Dev, build {build}", dev_token, DEV_BRANCH)
     print(f"Updated {DEV_PATH}: https://raw.githubusercontent.com/{dev_repo}/{DEV_BRANCH}/{DEV_PATH}")
     # The ones before, but the newest, once DEV_PATH no longer lists them.

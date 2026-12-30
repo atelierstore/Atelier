@@ -538,8 +538,11 @@ class DevTests(unittest.TestCase):
             return publish_release.publish_dev(REPO, DEV_REPO, commit or self.repo.git("rev-parse", "HEAD"), str(self.ipa),
                                                "public", "private", self.repo.dir)
 
-    def dev_json(self, commit, build="1224"):
+    def dev_json(self, commit, build="1224", named=True):
+        """dev.json as it was published; `named` False for one from before
+        it named its source."""
         return {"name": "Atelier Dev", "atelierCommit": commit, "apps": [{"name": "Atelier", "bundleIdentifier": "com.atelier.app",
+                **({"atelierDevFor": [f"https://raw.githubusercontent.com/{REPO}/source/source.json"]} if named else {}),
                 "versions": [{"version": "0.8.1", "marketingVersion": "Dev", "buildVersion": build,
                               "downloadURL": f"https://example.com/{build}.ipa"}]}]}
 
@@ -576,6 +579,8 @@ class DevTests(unittest.TestCase):
         self.assertEqual(dev["atelierCommit"], commit)
         [app] = dev["apps"]
         self.assertEqual(app["bundleIdentifier"], "com.atelier.app")
+        self.assertEqual(app["atelierDevFor"], [f"https://raw.githubusercontent.com/{REPO}/source/source.json"],
+                         "the source it's a Dev build for, where source.json is served")
         self.assertEqual(app["versions"], [entry])
         self.assertEqual((entry["marketingVersion"], entry["buildVersion"]), ("Dev", "1226"))
         self.assertEqual(entry["downloadURL"], f"https://github.com/{DEV_REPO}/releases/download/dev/Atelier-dev-1226.ipa")
@@ -625,6 +630,22 @@ class DevTests(unittest.TestCase):
         self.assertIsNone(self.publish(github))
         self.assertEqual(github.dev(), before)
         self.assertEqual(github.uploaded, [])
+
+    def test_a_dev_that_stays_names_its_source(self):
+        built = self.merge(76, "Atelier/Copy.swift", "Install a copy")
+        self.merge(88, "scripts/publish_release.py", "Dev names its source")
+        github = DevGitHub(dev_json=self.dev_json(built, named=False), dev_release={"id": 2, "html_url": "x", "assets": []})
+        before = github.dev()
+        self.assertIsNone(self.publish(github))
+        self.assertEqual(github.dev(), self.dev_json(built))
+        [app] = github.dev()["apps"]
+        self.assertEqual(app["atelierDevFor"], [f"https://raw.githubusercontent.com/{REPO}/source/source.json"])
+        self.assertEqual(app["versions"], before["apps"][0]["versions"], "the same build")
+        self.assertEqual(github.uploaded, [])
+        writes = len([call for call in github.calls if call[0] == "PUT" and not call[1].startswith(API)])
+        self.publish(github)
+        self.assertEqual(len([call for call in github.calls if call[0] == "PUT" and not call[1].startswith(API)]), writes,
+                         "named once")
 
     def test_a_build_from_a_commit_main_no_longer_has_is_replaced(self):
         self.merge(76, "Atelier/Copy.swift", "Install a copy")
