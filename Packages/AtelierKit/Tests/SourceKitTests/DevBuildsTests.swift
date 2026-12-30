@@ -79,7 +79,7 @@ final class DevBuildsTests: XCTestCase {
 			app(version("1.0", build: "20"), name: "Unwall", bundleID: "gr.alxp.unwall"),
 		])
 		let unwall = releases.addingDevBuilds(from: [devSource], for: repo.sourceURL).app(bundleID: "gr.alxp.unwall")
-		XCTAssertEqual(names(unwall), ["Dev", "1.0"])
+		XCTAssertEqual(names(unwall), ["Dev", "1.0 (20)"])
 		XCTAssertEqual(unwall?.versions.first?.isBeta, true)
 	}
 

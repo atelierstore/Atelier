@@ -303,6 +303,8 @@ final class SourceLibraryTests: XCTestCase {
 	/// Off, a refresh doesn't read the Dev sources, whose builds stay as
 	/// they were for when it's back on.
 	func testRefreshingAllLeavesDevSourcesAloneWhileOff() async throws {
+		// Turned off: with a Dev source already, it would start on.
+		devBuilds.setDevSourcesOn(false)
 		_ = try await added()
 		server.respond(200, devFile())
 		try library.addDevSource(try await library.preview("example.com/dev.json"), including: [url])
