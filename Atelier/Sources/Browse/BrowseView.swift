@@ -373,8 +373,10 @@ private struct PageDots: View {
 /// in their own sections, each with a + that opens Add Source on its tab:
 /// tap for its apps, swipe to remove, touch and hold to copy its URL or
 /// remove it. Atelier's own source comes first and can't be removed (#24).
-/// The GitHub account repos are read as comes last (#74). Search finds a
-/// source or repo by its name, subtitle, address or owner/repo (#124).
+/// The GitHub account repos are read as comes next (#74), then the Dev
+/// sources, once there's one (30 Dec 2026): they're no sources of their
+/// own, so they're rows, to check and remove. Search finds a source, repo
+/// or Dev source by its name, subtitle, address or owner/repo (#124).
 ///
 /// Get Ready and Status (#21) open it too, where Back leads to them: there
 /// it lists the sources and adds them, and leaves their apps and removing
@@ -393,6 +395,8 @@ struct ManageSourcesView: View {
 		let shown = search.isEmpty ? sources : sources.filter { matches($0, search) }
 		let gitHub = shown.filter { GitHubRepo(sourceURL: $0.url) != nil }
 		let altStore = shown.filter { GitHubRepo(sourceURL: $0.url) == nil }
+		// Only in Browse, which removes them, and only once there's one.
+		let devSources = isInBrowse ? model.devSources.filter { search.isEmpty || search.matches(name: $0.name, others: [$0.url.host()]) } : []
 		// Each repo's account shows once there's more than one (#74).
 		let showsAccounts = GitHubAccess.accounts.all.count > 1
 		List {
@@ -428,10 +432,13 @@ struct ManageSourcesView: View {
 						.listRowBackground(Color.clear)
 				}
 			}
+			if !devSources.isEmpty {
+				devSection(devSources)
+			}
 		}
 		.listStyle(.plain)
 		.overlay {
-			if !search.isEmpty, shown.isEmpty {
+			if !search.isEmpty, shown.isEmpty, devSources.isEmpty {
 				ContentUnavailableView.search(text: query)
 			}
 		}
@@ -500,6 +507,40 @@ struct ManageSourcesView: View {
 					.font(.title3)
 			}
 			.textCase(nil)
+		}
+	}
+
+	/// The Dev sources, each a row with its touch-and-hold menu, under a
+	/// header with a + as the others have.
+	private func devSection(_ entries: [DevSourceStore.Entry]) -> some View {
+		Section {
+			ForEach(entries) { entry in
+				DevSourceRow(entry: entry)
+					.contextMenu {
+						Button("Copy URL", systemImage: "doc.on.doc") {
+							UIPasteboard.general.url = entry.url
+						}
+						Button("Remove", systemImage: "trash", role: .destructive) { model.removeDevSource(entry) }
+					}
+			}
+			.onDelete { offsets in
+				for index in offsets { model.removeDevSource(entries[index]) }
+			}
+		} header: {
+			HStack {
+				Text("Dev Builds")
+					.font(.title3.bold())
+					.foregroundStyle(.primary)
+				Spacer()
+				Button("Add", systemImage: "plus") { model.beginAdd() }
+					.labelStyle(.iconOnly)
+					.font(.title3)
+			}
+			.textCase(nil)
+		} footer: {
+			Text("Each one adds Include Dev Builds to the sources it names. Touch and hold to copy its URL or remove it.")
+				.font(.footnote)
+				.foregroundStyle(.secondary)
 		}
 	}
 

@@ -296,8 +296,8 @@ extension Color {
 
 /// A source's name, followed by GitHub's mark when the source is a GitHub
 /// repo (#30), the flask while its pre-releases are listed (#104) and the
-/// hammer while its team's Dev builds are, in the text's colour, and a
-/// lock for a private repo being added (#83).
+/// hammer while Dev builds are, in the text's colour, and a lock for a
+/// private repo being added (#83).
 struct SourceName: View {
 	let name: String
 	let url: URL
@@ -356,8 +356,9 @@ struct PrereleaseMark: View {
 	}
 }
 
-/// Include Dev Builds' hammer, after the flask, while a source's team's Dev
-/// builds are listed, in the colour of the text around it.
+/// Include Dev Builds' hammer, after the flask, while the Dev builds Dev
+/// sources have for a source are listed, in the colour of the text around
+/// it.
 struct DevBuildMark: View {
 	/// The GitHub mark's.
 	let size: CGFloat
@@ -532,9 +533,9 @@ struct GitHubMark: View {
 }
 
 /// A source's touch-and-hold menu: its pre-release setting (#104), its Dev
-/// builds' for the source's team, copy its URL and remove it. A GitHub repo
-/// (#30) has its page instead of the URL, and Atelier's own source (#24)
-/// can't be removed.
+/// builds' while a Dev source has some for it, copy its URL and remove it.
+/// A GitHub repo (#30) has its page instead of the URL, and Atelier's own
+/// source (#24) can't be removed.
 struct SourceMenu: View {
 	let source: SourceRecord
 	let remove: () -> Void
@@ -558,7 +559,8 @@ struct SourceMenu: View {
 		)) {
 			Label("Include Pre-releases", systemImage: "flask")
 		}
-		// Only for whoever could read them: the source's team.
+		// Only while a Dev source the user added, and could read, has
+		// builds for it.
 		if model.offersDevBuilds(source.url) {
 			Toggle(isOn: Binding(
 				get: { model.listsDevBuilds(source.url) },
@@ -568,7 +570,7 @@ struct SourceMenu: View {
 				}
 			)) {
 				Label("Include Dev Builds", systemImage: "hammer")
-				Text("For \(source.name)'s team, before release")
+				Text(model.devBuildsOrigin(source.url))
 			}
 		}
 		if GitHubRepo(sourceURL: source.url) != nil {
@@ -592,5 +594,65 @@ extension SourceRecord {
 		let updated = lastRefreshedAt.map { "Updated \($0.formatted(.relative(presentation: .named)))" }
 		guard isBuiltIn else { return updated ?? url.host ?? "" }
 		return ["Built in", updated].compactMap { $0 }.joined(separator: " · ")
+	}
+}
+
+/// A Dev source's mark (30 Dec 2026): the hammer on a tile, before its name
+/// in Sources and in the add sheet. The name beside it says what it is.
+struct DevSourceIcon: View {
+	let size: CGFloat
+
+	var body: some View {
+		Image(systemName: "hammer.fill")
+			.font(.system(size: size * 0.45, weight: .semibold))
+			.foregroundStyle(.orange)
+			.frame(width: size, height: size)
+			.background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+			.accessibilityHidden(true)
+	}
+}
+
+/// An added Dev source in Sources (30 Dec 2026): its name, the sources it
+/// has builds for, and when it last updated, or why it couldn't, with
+/// Sign In to GitHub when that's what it takes.
+struct DevSourceRow: View {
+	let entry: DevSourceStore.Entry
+	@Environment(SourcesModel.self) private var model
+
+	var body: some View {
+		HStack(spacing: 12) {
+			DevSourceIcon(size: 40)
+			VStack(alignment: .leading, spacing: 2) {
+				Text(entry.name)
+					.lineLimit(1)
+				if let summary = model.devTargetsSummary(entry) {
+					Text(summary)
+						.font(.subheadline)
+						.foregroundStyle(.secondary)
+						.lineLimit(1)
+				}
+				if let error = entry.refreshError {
+					Label {
+						Text(error)
+					} icon: {
+						Image(systemName: "exclamationmark.triangle.fill")
+							.foregroundStyle(.orange)
+					}
+					.font(.caption)
+					.lineLimit(2)
+					if entry.needsGitHubSignIn {
+						GitHubSignInButton()
+							.font(.subheadline)
+							.buttonStyle(.borderless)
+					}
+				} else if let refreshed = entry.lastRefreshedAt {
+					Text("Updated \(refreshed.formatted(.relative(presentation: .named)))")
+						.font(.caption)
+						.foregroundStyle(.secondary)
+				}
+			}
+			.frame(maxWidth: .infinity, alignment: .leading)
+		}
+		.padding(.vertical, 2)
 	}
 }

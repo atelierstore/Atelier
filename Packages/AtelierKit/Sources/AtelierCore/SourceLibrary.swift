@@ -21,6 +21,9 @@ public final class SourceLibrary {
 		public var gitHubRepo: GitHubRepo? { GitHubRepo(sourceURL: url) }
 		/// What Atelier found in the repo, for a GitHub repo.
 		public var gitHubSummary: GitHubSource.Summary? { GitHubSource.summary(of: fetched.data) }
+		/// A file whose apps name the sources they're Dev builds for, added
+		/// with `addDevSource(_:including:)` rather than as a source.
+		public var isDevSource: Bool { source.isDevSource }
 		/// Who the user is trusting with what they install from it: the
 		/// site, or for a GitHub repo, its owner's account.
 		public var domain: String {
@@ -54,11 +57,11 @@ public final class SourceLibrary {
 	private let gitHub: GitHubSource
 	/// Which sources list their betas (#104).
 	private let prereleases: PrereleasePreferences
-	/// Which sources list their team's Dev builds.
+	/// Which sources list the Dev builds Dev sources have for them.
 	private let devBuilds: DevBuildPreferences
-	/// The Dev builds each source's team keeps, as the last refresh read
-	/// them.
-	private let devSources: DevSourceCache
+	/// The Dev sources the user added, and their files as the last refresh
+	/// read them.
+	private let devSources: DevSourceStore
 	private let now: () -> Date
 
 	public init(
@@ -67,7 +70,7 @@ public final class SourceLibrary {
 		gitHub: GitHubSource = GitHubSource(),
 		prereleases: PrereleasePreferences = PrereleasePreferences(),
 		devBuilds: DevBuildPreferences = DevBuildPreferences(),
-		devSources: DevSourceCache = DevSourceCache(),
+		devSources: DevSourceStore = DevSourceStore(),
 		now: @escaping () -> Date = { Date() }
 	) {
 		self.context = context
@@ -105,6 +108,7 @@ public final class SourceLibrary {
 	public func preview(_ input: String) async throws -> Preview {
 		let url = try SourceLink.sourceURL(from: input)
 		if let existing = try source(at: url) { throw Problem.alreadyAdded(name: existing.name) }
+		if let existing = devSources.entry(for: url) { throw Problem.alreadyAdded(name: existing.name) }
 		let outcome: SourceFetcher.Outcome
 		do {
 			outcome = try await fetch(url, previous: nil)
@@ -132,15 +136,34 @@ public final class SourceLibrary {
 		apply(preview.fetched, to: record)
 		record.lastRefreshedAt = now()
 		try context.save()
-		// Read by `readDevBuilds(of:)`.
-		try? devSources.setAddress(preview.source.devSourceURL, of: preview.url)
 		return record
 	}
 
-	/// Reads the Dev builds of a source just added, which its next refresh
-	/// would otherwise wait for.
-	public func readDevBuilds(of record: SourceRecord) async {
-		await readDevBuilds(of: record.url)
+	/// Keeps a Dev source (30 Dec 2026), with Include Dev Builds on for the
+	/// sources in `sources`, those the user kept it on for in the add sheet.
+	@discardableResult
+	public func addDevSource(_ preview: Preview, including sources: Set<URL>) throws -> DevSourceStore.Entry {
+		if let existing = devSources.entry(for: preview.url) { throw Problem.alreadyAdded(name: existing.name) }
+		let entry = DevSourceStore.Entry(url: preview.url, name: preview.source.name, addedAt: now(), lastRefreshedAt: now())
+		try devSources.store(preview.fetched.data, for: preview.url)
+		try devSources.save(entry)
+		for url in sources { devBuilds.set(true, for: url) }
+		return entry
+	}
+
+	/// The Dev sources the user added, in that order.
+	public func devSourceEntries() -> [DevSourceStore.Entry] {
+		devSources.entries()
+	}
+
+	/// Removes a Dev source. A source no other Dev source has builds for
+	/// loses its switch, and its setting with it.
+	public func removeDevSource(at url: URL) {
+		let targets = devSources.source(for: url)?.devTargets ?? []
+		devSources.remove(url)
+		for target in targets where devSources.sources(for: target).isEmpty {
+			devBuilds.set(false, for: target)
+		}
 	}
 
 	/// Puts in the source at `url` that's there without the user adding it:
@@ -182,18 +205,20 @@ public final class SourceLibrary {
 			result = .failure(Self.needsSignIn(error) ? Problem.gitHubSignIn : error)
 		}
 		// The user may have removed the source while it downloaded.
-		guard var current = try? source(at: url) else { return }
-		if case .success(let outcome) = result {
-			// Before the source counts as refreshed, so the catalog built
-			// then has them.
-			await refreshDevBuilds(of: current, after: outcome)
-			guard let stillThere = try? source(at: url) else {
-				devSources.remove(url)
+		guard let current = try? source(at: url) else { return }
+		switch result {
+		case .success(.fetched(let fetched)) where fetched.parsed.source.isDevSource && current.addedAt != .distantPast:
+			becomeDevSource(current, data: fetched.data, source: fetched.parsed.source)
+			return
+		case .success(.notModified) where current.addedAt != .distantPast:
+			// Parsed only when it may be one: a large source isn't parsed on
+			// the main thread at every refresh.
+			if let json = current.json, json.range(of: Data("atelierDevFor".utf8)) != nil, let source = try? current.parsed(), source.isDevSource {
+				becomeDevSource(current, data: json, source: source)
 				return
 			}
-			current = stillThere
-		}
-		switch result {
+			current.lastRefreshedAt = now()
+			current.refreshError = nil
 		case .success(.fetched(let fetched)):
 			apply(fetched, to: current)
 			current.lastRefreshedAt = now()
@@ -207,8 +232,11 @@ public final class SourceLibrary {
 		try? context.save()
 	}
 
-	/// Refreshes every source, downloading them in parallel.
+	/// Refreshes every source, downloading them in parallel, after the Dev
+	/// sources, so the catalog built as each source refreshes has their
+	/// builds.
 	public func refreshAll() async {
+		await refreshDevSources()
 		guard let records = try? sources() else { return }
 		let refreshes = records.map { record in Task { await refresh(record) } }
 		for refresh in refreshes { await refresh.value }
@@ -222,7 +250,6 @@ public final class SourceLibrary {
 		try context.save()
 		prereleases.set(false, for: url)
 		devBuilds.set(false, for: url)
-		devSources.remove(url)
 	}
 
 	/// Lists the source's betas or not (#104), from the JSON it has, so
@@ -240,35 +267,57 @@ public final class SourceLibrary {
 		return (try? source(at: url)) == nil
 	}
 
-	/// Reads the Dev builds file that the source at `url` names, if it names
-	/// one, through the user's GitHub accounts when it's in a private repo,
-	/// as it usually is: only the source's team can read it. Whatever the
-	/// file can't be read for, the source's Dev builds go, and with them
-	/// its Include Dev Builds switch; except while Atelier can't reach
-	/// GitHub, when they stay as they were.
-	private func refreshDevBuilds(of record: SourceRecord, after outcome: SourceFetcher.Outcome) async {
-		let url = record.url
-		switch outcome {
-		case .fetched(let fetched):
-			try? devSources.setAddress(fetched.parsed.source.devSourceURL, of: url)
-		case .notModified:
-			// Saved before Atelier looked for Dev builds: read once.
-			if !devSources.knowsAddress(of: url) {
-				try? devSources.setAddress((try? record.parsed())?.devSourceURL, of: url)
-			}
-		}
-		await readDevBuilds(of: url)
+	/// Refreshes every Dev source, downloading them in parallel.
+	public func refreshDevSources() async {
+		let refreshes = devSources.entries().map { entry in Task { await refreshDevSource(at: entry.url) } }
+		for refresh in refreshes { await refresh.value }
 	}
 
-	private func readDevBuilds(of url: URL) async {
-		guard let devURL = devSources.address(of: url) else { return }
+	/// Reads a Dev source's file again, through the user's GitHub accounts
+	/// when it's in a private repo, as it usually is: only the people who
+	/// can read that repo get its builds. Whatever the file can't be read
+	/// for, its builds go, and with them the switch they gave; except while
+	/// Atelier can't reach GitHub, when they stay as they were.
+	private func refreshDevSource(at url: URL) async {
 		do {
-			// Read whole every time: the file is small, and a 304 would
-			// need its validators kept too.
-			guard case .fetched(let fetched) = try await fetch(devURL, previous: nil) else { return }
+			// Read whole every time: the file is small, and a 304 would need
+			// its validators kept too.
+			guard case .fetched(let fetched) = try await fetch(url, previous: nil) else { return }
+			// The user may have removed it while it downloaded.
+			guard var entry = devSources.entry(for: url) else { return }
 			try devSources.store(fetched.data, for: url)
+			entry.name = fetched.parsed.source.name
+			entry.lastRefreshedAt = now()
+			entry.refreshError = nil
+			entry.needsGitHubSignIn = false
+			try devSources.save(entry)
 		} catch {
+			guard var entry = devSources.entry(for: url) else { return }
 			if !Self.isPassing(error) { devSources.removeBuilds(url) }
+			let signIn = Self.needsSignIn(error)
+			entry.refreshError = signIn ? Problem.gitHubSignIn.description : Self.message(for: error)
+			entry.needsGitHubSignIn = signIn
+			try? devSources.save(entry)
+		}
+	}
+
+	/// A Dev builds file added as a source before Dev sources, whose apps
+	/// now name the sources they're Dev builds for: it becomes a Dev source,
+	/// with Include Dev Builds on for the sources it names that the user
+	/// has, as adding it now would.
+	private func becomeDevSource(_ record: SourceRecord, data: Data, source: Source) {
+		let url = record.url
+		do {
+			try devSources.store(data, for: url)
+			try devSources.save(DevSourceStore.Entry(url: url, name: source.name, addedAt: record.addedAt, lastRefreshedAt: now()))
+			let added = Set(try sources().map(\.url))
+			for target in source.devTargets where added.contains(target) {
+				devBuilds.set(true, for: target)
+			}
+			try remove(record)
+		} catch {
+			record.refreshError = Self.message(for: error)
+			try? context.save()
 		}
 	}
 

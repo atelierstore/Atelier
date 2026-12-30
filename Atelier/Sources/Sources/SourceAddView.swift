@@ -167,7 +167,11 @@ private struct AltStoreSourceForm: View {
 				}
 
 				if let preview {
-					SourceToAdd(preview: preview)
+					if preview.isDevSource {
+						DevSourceToAdd(preview: preview)
+					} else {
+						SourceToAdd(preview: preview)
+					}
 				}
 			}
 			.listSectionSpacing(preview == nil ? .default : .compact)
@@ -281,6 +285,136 @@ struct SourceToAdd: View {
 	}
 }
 
+/// A Dev source being added (30 Dec 2026), which shows as no source: whose
+/// it is, then for each source it names, the Dev builds it has for that
+/// source's apps, with Include Dev Builds for a source the user has, or
+/// Add for one they don't, and who decides what they install.
+struct DevSourceToAdd: View {
+	let preview: SourceLibrary.Preview
+
+	var body: some View {
+		Section {
+			HStack(spacing: 12) {
+				DevSourceIcon(size: 44)
+				VStack(alignment: .leading, spacing: 2) {
+					Text(preview.source.name)
+						.font(.headline)
+					Text("Dev builds · \(preview.domain)")
+						.font(.subheadline)
+						.foregroundStyle(.secondary)
+				}
+			}
+			.accessibilityElement(children: .combine)
+		}
+
+		ForEach(preview.source.devTargets, id: \.self) { target in
+			NamedSourceSection(preview: preview, target: target)
+		}
+
+		Section {
+			Label {
+				Text("Whoever can change this file decides what you install for these apps, including updates. Only add Dev builds from developers you trust.")
+			} icon: {
+				Image(systemName: "exclamationmark.shield.fill")
+					.foregroundStyle(.orange)
+			}
+			.font(.subheadline)
+		}
+	}
+}
+
+/// A source a Dev source being added names, and the Dev builds it has for
+/// its apps: with Include Dev Builds when the user has the source, Add when
+/// they don't. Atelier takes its own Dev builds from atelier-dev alone.
+private struct NamedSourceSection: View {
+	let preview: SourceLibrary.Preview
+	let target: URL
+	@Environment(SourcesModel.self) private var model
+
+	var body: some View {
+		let added = model.addedSource(at: target)
+		let named = model.draft?.namedSources[target]
+		let serves = DevBuilds.serves(preview.url, target)
+		let name = model.sourceName(at: target)
+		Section {
+			ForEach(preview.source.devApps(for: target)) { app in
+				DevAppRow(app: app)
+			}
+			if !serves {
+				EmptyView()
+			} else if added != nil {
+				Toggle("Include Dev Builds", isOn: Binding(
+					get: { model.draft?.includesDevBuilds.contains(target) ?? false },
+					set: { model.setIncludesDevBuilds($0, forNamed: target) }
+				))
+			} else if case .loaded? = named {
+				Button("Add \(name)") { model.addNamedSource(target) }
+			} else if case .loading? = named {
+				// Where Add comes, so nothing moves once it loads.
+				HStack {
+					Text("Add \(name)")
+					Spacer()
+					ProgressView()
+				}
+				.foregroundStyle(.secondary)
+			}
+		} header: {
+			HStack(spacing: 6) {
+				if let added {
+					SourceIcon(url: added.iconURL, tint: added.tintColor, size: 18)
+				} else if case .loaded(let source)? = named {
+					SourceIcon(url: source.source.effectiveIconURL, tint: source.source.effectiveTintColor, size: 18)
+				}
+				Text("For \(name)")
+			}
+		} footer: {
+			if let note = note(added: added != nil, named: named, serves: serves, name: name) {
+				Text(note)
+			}
+		}
+	}
+
+	/// Under the section: why there's no switch, if there's none.
+	private func note(added: Bool, named: SourcesModel.NamedSource?, serves: Bool, name: String) -> String? {
+		if !serves { return "Atelier only takes its own Dev builds from atelierstore/atelier-dev." }
+		if added { return nil }
+		switch named {
+		case .loaded(let source)?:
+			return "You haven't added \(name). Whoever runs \(source.domain) decides what you install from it."
+		case .failed(let message)?:
+			return "You haven't added this source, and it couldn't be loaded: \(message)"
+		case .loading?, nil:
+			return "You haven't added this source. Its Dev builds show there once you do."
+		}
+	}
+}
+
+/// An app's Dev build in a Dev source being added: its name, and the
+/// build, such as "Dev · 0.0.1 (133)".
+private struct DevAppRow: View {
+	let app: SourceApp
+
+	var body: some View {
+		HStack(spacing: 12) {
+			SourceIcon(url: app.iconURL, tint: app.tintColor, size: 40)
+			VStack(alignment: .leading, spacing: 1) {
+				Text(app.name)
+				if let build = app.versions.first {
+					Text(Self.describe(build))
+						.font(.subheadline)
+						.foregroundStyle(.secondary)
+				}
+			}
+		}
+		.accessibilityElement(children: .combine)
+	}
+
+	private static func describe(_ build: AppVersion) -> String {
+		let number = build.buildVersion.map { "\(build.version) (\($0))" } ?? build.version
+		return build.displayVersion == build.version ? number : "\(build.displayVersion) · \(number)"
+	}
+}
+
 /// A few of a source's apps, featured ones first, then how many more there
 /// are (#83).
 private struct IncludedApps: View {
@@ -354,6 +488,7 @@ struct AddSourceButton: View {
 	}
 
 	private var title: String {
+		if model.draft?.preview?.isDevSource == true { return "Add Dev Source" }
 		guard let app = model.draft?.linkedApp else { return "Add Source" }
 		switch model.draft?.link {
 		case .install?: return "Add Source and Install \(app.name)"

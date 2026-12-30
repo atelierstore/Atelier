@@ -1,8 +1,9 @@
 import Foundation
 
-/// Include Dev Builds, the switch a source's team gets (29 Dec 2026): off
-/// unless the user turns it on, and kept outside the saved data, as
-/// Include Pre-releases is, so sources need no schema change.
+/// Include Dev Builds, the switch each source a Dev source names gets
+/// (29 Dec 2026): kept outside the saved data, as Include Pre-releases
+/// is, so sources need no schema change. Adding a Dev source turns it on
+/// for the sources the user picks then.
 public struct DevBuildPreferences: @unchecked Sendable {
 	private let defaults: UserDefaults
 
@@ -12,7 +13,8 @@ public struct DevBuildPreferences: @unchecked Sendable {
 
 	private func key(_ url: URL) -> String { "devBuilds.\(url.absoluteString)" }
 
-	/// Whether the source at `url` lists its team's Dev builds.
+	/// Whether the source at `url` lists the Dev builds Dev sources have
+	/// for it.
 	public func includes(_ url: URL) -> Bool {
 		defaults.bool(forKey: key(url))
 	}
@@ -42,16 +44,38 @@ extension AppVersion {
 }
 
 extension Source {
-	/// The source with its team's Dev builds, from the file its
-	/// `devSourceURL` names, which is a source itself. Each of `dev`'s apps
-	/// goes with the app it builds: the one with the same bundle ID and
-	/// name, or the only one with its bundle ID. Its versions go first, as
-	/// betas, while they're newer than every version the source lists, so
-	/// a release of the same build or a later one hides them. An app the
-	/// source doesn't list yet is added after the others.
-	public func addingDevBuilds(from dev: Source) -> Source {
+	/// A Dev source (30 Dec 2026): a source file whose apps name the
+	/// sources they're Dev builds for (`atelierDevFor`). The user adds it
+	/// as a source, but it never shows as one: it gives each source it
+	/// names Include Dev Builds, with its builds of that source's apps.
+	public var isDevSource: Bool {
+		apps.contains { !$0.devFor.isEmpty }
+	}
+
+	/// The sources a Dev source names, in the order its apps name them.
+	public var devTargets: [URL] {
+		var targets: [URL] = []
+		for url in apps.flatMap(\.devFor) where !targets.contains(url) {
+			targets.append(url)
+		}
+		return targets
+	}
+
+	/// The apps of a Dev source that are Dev builds for the source at `url`.
+	public func devApps(for url: URL) -> [SourceApp] {
+		apps.filter { $0.devFor.contains(url) }
+	}
+
+	/// The source at `url` with the Dev builds `devSources` have for it.
+	/// Each Dev app goes with the app it builds: the one with the same
+	/// bundle ID and name, or the only one with its bundle ID. Its versions
+	/// go first, as betas, while they're newer than every version listed
+	/// so far, so a release of the same build or a later one hides them,
+	/// and of two Dev sources' builds of one app, only a newer one joins.
+	/// An app the source doesn't list yet is added after the others.
+	public func addingDevBuilds(from devSources: [Source], for url: URL) -> Source {
 		var source = self
-		for devApp in dev.apps {
+		for devApp in devSources.flatMap({ $0.devApps(for: url) }) {
 			let builds = devApp.versions.map { version in
 				var build = version
 				build.isPrerelease = true
@@ -61,6 +85,7 @@ extension Source {
 				guard !builds.isEmpty else { continue }
 				var app = devApp
 				app.versions = builds
+				app.devFor = []
 				source.apps.append(app)
 				continue
 			}
@@ -79,82 +104,121 @@ extension Source {
 	}
 }
 
-/// The Dev builds file each source names, as its last refresh read it,
-/// kept outside the saved data as Include Dev Builds is. A source has one
-/// here only while the user's GitHub account could read the file, so the
-/// switch is only shown to the source's team. Where the file is, as the
-/// source last said, is kept apart, so a source that hasn't changed since
-/// is read again after the user signs in.
-public struct DevSourceCache: Sendable {
+/// The Dev sources the user added, kept outside the saved data, as Include
+/// Dev Builds is, so sources need no schema change: where each one is and
+/// what its last refresh said, in `index.json`, and its file as that
+/// refresh read it. A Dev source's file is there only while the user's
+/// GitHub account could read it, so its builds, and the switch, are only
+/// for the people who can read its repo.
+public struct DevSourceStore: Sendable {
+	/// An added Dev source.
+	public struct Entry: Codable, Equatable, Sendable, Identifiable {
+		public var url: URL
+		/// As its file names it.
+		public var name: String
+		public var addedAt: Date
+		public var lastRefreshedAt: Date?
+		/// Why the last refresh couldn't read it.
+		public var refreshError: String?
+		/// Whether that's for want of a GitHub account that can read it.
+		public var needsGitHubSignIn: Bool
+
+		public var id: URL { url }
+
+		public init(url: URL, name: String, addedAt: Date, lastRefreshedAt: Date? = nil, refreshError: String? = nil, needsGitHubSignIn: Bool = false) {
+			self.url = url
+			self.name = name
+			self.addedAt = addedAt
+			self.lastRefreshedAt = lastRefreshedAt
+			self.refreshError = refreshError
+			self.needsGitHubSignIn = needsGitHubSignIn
+		}
+	}
+
 	public let directory: URL
 
-	public init(directory: URL = DevSourceCache.defaultDirectory) {
+	public init(directory: URL = DevSourceStore.defaultDirectory) {
 		self.directory = directory
 	}
 
 	public static var defaultDirectory: URL {
-		let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-		return support.appending(path: "DevSources", directoryHint: .isDirectory)
+		support.appending(path: "DevBuildSources", directoryHint: .isDirectory)
 	}
 
-	/// By a hash of the source's address, which can be longer than a file
-	/// name may be.
-	private func file(for sourceURL: URL, _ suffix: String) -> URL {
+	private static var support: URL {
+		FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+	}
+
+	/// Forgets the Dev builds files the 29 Dec builds kept for the sources
+	/// that named them with `atelierDevSource`, which no longer counts.
+	public static func removeOldCache() {
+		try? FileManager.default.removeItem(at: support.appending(path: "DevSources", directoryHint: .isDirectory))
+	}
+
+	private var index: URL { directory.appending(path: "index.json") }
+
+	/// By a hash of the Dev source's address, which can be longer than a
+	/// file name may be.
+	private func file(for url: URL) -> URL {
 		var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-		for byte in sourceURL.absoluteString.utf8 {
+		for byte in url.absoluteString.utf8 {
 			hash ^= UInt64(byte)
 			hash = hash &* 0x100_0000_01b3
 		}
-		return directory.appending(path: String(format: "%016llx.", hash) + suffix)
+		return directory.appending(path: String(format: "%016llx.json", hash))
 	}
 
-	/// Whether the last refresh of the source at `sourceURL` read its Dev
-	/// builds.
-	public func has(_ sourceURL: URL) -> Bool {
-		FileManager.default.fileExists(atPath: file(for: sourceURL, "json").path)
+	/// In the order they were added.
+	public func entries() -> [Entry] {
+		guard let data = try? Data(contentsOf: index), let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
+		return entries.sorted { $0.addedAt < $1.addedAt }
 	}
 
-	/// The Dev builds the last refresh read for the source at `sourceURL`.
-	public func source(for sourceURL: URL) -> Source? {
-		guard let data = try? Data(contentsOf: file(for: sourceURL, "json")) else { return nil }
+	public func entry(for url: URL) -> Entry? {
+		entries().first { $0.url == url }
+	}
+
+	/// Adds the entry, or replaces the one at its address.
+	public func save(_ entry: Entry) throws {
+		var entries = entries().filter { $0.url != entry.url }
+		entries.append(entry)
+		try write(entries)
+	}
+
+	/// Forgets the Dev source and its file.
+	public func remove(_ url: URL) {
+		try? write(entries().filter { $0.url != url })
+		removeBuilds(url)
+	}
+
+	private func write(_ entries: [Entry]) throws {
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		try JSONEncoder().encode(entries).write(to: index, options: .atomic)
+	}
+
+	/// The Dev source's file, as its last refresh read it.
+	public func source(for url: URL) -> Source? {
+		guard let data = try? Data(contentsOf: file(for: url)) else { return nil }
 		return try? SourceParser.parse(data).source
 	}
 
-	public func store(_ data: Data, for sourceURL: URL) throws {
+	public func store(_ data: Data, for url: URL) throws {
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-		try data.write(to: file(for: sourceURL, "json"), options: .atomic)
+		try data.write(to: file(for: url), options: .atomic)
 	}
 
-	/// Forgets the source's Dev builds, but not where they are.
-	public func removeBuilds(_ sourceURL: URL) {
-		try? FileManager.default.removeItem(at: file(for: sourceURL, "json"))
+	/// Forgets the Dev source's file, but not the Dev source: it's read
+	/// again at the next refresh, as after the user signs in.
+	public func removeBuilds(_ url: URL) {
+		try? FileManager.default.removeItem(at: file(for: url))
 	}
 
-	/// Whether Atelier has read the source at `sourceURL` since it began
-	/// looking for Dev builds, so `address(of:)` is what it says.
-	public func knowsAddress(of sourceURL: URL) -> Bool {
-		FileManager.default.fileExists(atPath: file(for: sourceURL, "address").path)
-	}
-
-	/// Where the source at `sourceURL` said its Dev builds are when it was
-	/// last downloaded: nil when it names none, or it hasn't been read yet.
-	public func address(of sourceURL: URL) -> URL? {
-		guard let text = try? String(contentsOf: file(for: sourceURL, "address"), encoding: .utf8) else { return nil }
-		return URL(string: text)
-	}
-
-	/// Keeps where the source at `sourceURL` says its Dev builds are, nil
-	/// when it names none, which forgets any it had.
-	public func setAddress(_ address: URL?, of sourceURL: URL) throws {
-		guard !knowsAddress(of: sourceURL) || self.address(of: sourceURL) != address else { return }
-		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-		try Data((address?.absoluteString ?? "").utf8).write(to: file(for: sourceURL, "address"), options: .atomic)
-		if address == nil { removeBuilds(sourceURL) }
-	}
-
-	/// Forgets everything about the source at `sourceURL`, as it's removed.
-	public func remove(_ sourceURL: URL) {
-		removeBuilds(sourceURL)
-		try? FileManager.default.removeItem(at: file(for: sourceURL, "address"))
+	/// The Dev sources whose file, as last read, has Dev builds for the
+	/// source at `sourceURL`, in the order they were added.
+	public func sources(for sourceURL: URL) -> [(entry: Entry, source: Source)] {
+		entries().compactMap { entry in
+			guard let source = source(for: entry.url), !source.devApps(for: sourceURL).isEmpty else { return nil }
+			return (entry, source)
+		}
 	}
 }

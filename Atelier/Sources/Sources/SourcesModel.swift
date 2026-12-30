@@ -39,6 +39,12 @@ final class SourcesModel {
 		/// The source's Include Pre-releases (#104): off, unless all it
 		/// lists are betas.
 		var includesPrereleases = false
+		/// For a Dev source, the sources it names that keep Include Dev
+		/// Builds on as it's added: at first, each one the user has.
+		var includesDevBuilds: Set<URL> = []
+		/// For a Dev source, the sources it names that the user doesn't
+		/// have, as they load to be added from the sheet.
+		var namedSources: [URL: NamedSource] = [:]
 		/// What the link that opened the sheet is for, until the user changes
 		/// the source (#93): the sheet shows only the source's tab, and for an
 		/// app or an install, a note on why it needs the source.
@@ -79,6 +85,14 @@ final class SourcesModel {
 		}
 	}
 
+	/// A source a Dev source being added names, which the user doesn't
+	/// have: loading, loaded to add from the sheet, or why it couldn't.
+	enum NamedSource {
+		case loading
+		case loaded(SourceLibrary.Preview)
+		case failed(String)
+	}
+
 	/// What a link that opens the add sheet is for (#93).
 	enum LinkPurpose: Equatable {
 		/// The source alone.
@@ -117,9 +131,13 @@ final class SourcesModel {
 	/// Goes up as a source's Include Pre-releases changes, which isn't in
 	/// the saved data, so what shows the setting follows it (#104).
 	private var prereleaseSettingChanges = 0
-	/// The same for Include Dev Builds, and for whether a refresh could
-	/// read a source's Dev builds.
+	/// The same for Include Dev Builds, and for the Dev sources: added,
+	/// removed or read again.
 	private var devBuildChanges = 0
+	/// Goes up as a Dev source is added or removed, for `RootView` to
+	/// build the catalog again, with or without its builds. A refresh reads
+	/// them before the sources, whose refresh builds it.
+	private(set) var devSourceChanges = 0
 
 	init(library: SourceLibrary) {
 		self.library = library
@@ -127,6 +145,7 @@ final class SourcesModel {
 		// first refresh, which a private repo needs a GitHub sign-in for
 		// (#113).
 		try? library.addBuiltIn(at: SelfUpdate.sourceURL, name: SelfUpdate.sourceName)
+		DevSourceStore.removeOldCache()
 	}
 
 	/// Whether the source at `url` lists its betas (#104), for views to show
@@ -136,17 +155,69 @@ final class SourcesModel {
 		return Prereleases.preferences.includes(url)
 	}
 
-	/// Whether the source at `url` has Dev builds its team keeps that the
-	/// user's GitHub account could read at the last refresh, so it offers
-	/// Include Dev Builds.
+	/// Whether a Dev source the user added has builds for the source at
+	/// `url`, as the user's GitHub account could read it at the last
+	/// refresh, so the source offers Include Dev Builds.
 	func offersDevBuilds(_ url: URL) -> Bool {
 		_ = devBuildChanges
-		return DevBuilds.cache.has(url)
+		return !DevBuilds.sources(for: url).isEmpty
 	}
 
-	/// Whether the source at `url` lists its team's Dev builds.
+	/// Whether the source at `url` lists the Dev builds Dev sources have
+	/// for it.
 	func listsDevBuilds(_ url: URL) -> Bool {
 		offersDevBuilds(url) && DevBuilds.preferences.includes(url)
+	}
+
+	/// Where the source at `url`'s Dev builds come from, under its switch.
+	func devBuildsOrigin(_ url: URL) -> String {
+		_ = devBuildChanges
+		let names = DevBuilds.sources(for: url).map { $0.entry.name }
+		return names.count == 1 ? "From \(names[0])" : "From \(names.count) Dev sources"
+	}
+
+	/// The Dev sources the user added, in that order.
+	var devSources: [DevSourceStore.Entry] {
+		_ = devBuildChanges
+		return library.devSourceEntries()
+	}
+
+	/// What a Dev source has builds for, under its name: "For OctoSwitch",
+	/// "For OctoSwitch and Alex's Apps", "For OctoSwitch and 2 more".
+	func devTargetsSummary(_ entry: DevSourceStore.Entry) -> String? {
+		_ = devBuildChanges
+		guard let targets = DevBuilds.store.source(for: entry.url)?.devTargets, let first = targets.first else { return nil }
+		let name = sourceName(at: first)
+		switch targets.count {
+		case 1: return "For \(name)"
+		case 2: return "For \(name) and \(sourceName(at: targets[1]))"
+		default: return "For \(name) and \(targets.count - 1) more"
+		}
+	}
+
+	/// The added source at `url`, if the user has it.
+	func addedSource(at url: URL) -> SourceRecord? {
+		try? library.source(at: url)
+	}
+
+	/// The name of the source at `url`: its own once added, otherwise its
+	/// repo's or its site's, until it's read.
+	func sourceName(at url: URL) -> String {
+		if let source = addedSource(at: url) { return source.name }
+		if case .loaded(let preview)? = draft?.namedSources[url] { return preview.source.name }
+		if let repo = GitHubRepo(sourceURL: url) { return repo.name }
+		if url.host == "raw.githubusercontent.com" {
+			let parts = url.path.split(separator: "/")
+			if parts.count > 1 { return String(parts[1]) }
+		}
+		return url.host ?? url.absoluteString
+	}
+
+	/// Removes a Dev source, and the builds it gave.
+	func removeDevSource(_ entry: DevSourceStore.Entry) {
+		library.removeDevSource(at: entry.url)
+		devBuildChanges += 1
+		devSourceChanges += 1
 	}
 
 	/// Lists a source's Dev builds or not. The catalog is built again by
@@ -270,7 +341,10 @@ final class SourcesModel {
 				// A source that only lists betas is added with them listed,
 				// its switch on.
 				draft?.includesPrereleases = preview.source.listsOnlyPrereleases
+				draft?.includesDevBuilds = []
+				draft?.namedSources = [:]
 				draft?.phase = .confirming(preview)
+				if preview.isDevSource { loadNamedSources(of: preview) }
 			} catch {
 				guard !Task.isCancelled, draft != nil else { return }
 				draft?.phase = .editing
@@ -288,6 +362,53 @@ final class SourcesModel {
 		draft?.includesPrereleases = include
 	}
 
+	/// For a Dev source being added: Include Dev Builds on for each source
+	/// it names that the user has, and those they don't loading, to show
+	/// their names and add them from the sheet.
+	private func loadNamedSources(of preview: SourceLibrary.Preview) {
+		for target in preview.source.devTargets where DevBuilds.serves(preview.url, target) {
+			if addedSource(at: target) != nil {
+				draft?.includesDevBuilds.insert(target)
+				continue
+			}
+			draft?.namedSources[target] = .loading
+			Task {
+				let state: NamedSource
+				do {
+					state = .loaded(try await library.preview(target.absoluteString))
+				} catch {
+					state = .failed(SourceLibrary.message(for: error))
+				}
+				// Only for the Dev source still being added.
+				guard draft?.preview?.url == preview.url else { return }
+				draft?.namedSources[target] = state
+			}
+		}
+	}
+
+	/// Include Dev Builds for a source the Dev source being added names.
+	func setIncludesDevBuilds(_ include: Bool, forNamed url: URL) {
+		if include {
+			draft?.includesDevBuilds.insert(url)
+		} else {
+			draft?.includesDevBuilds.remove(url)
+		}
+	}
+
+	/// Adds a source the Dev source being added names, from the sheet, with
+	/// Include Dev Builds on, as for the sources the user had.
+	func addNamedSource(_ url: URL) {
+		guard case .loaded(let preview)? = draft?.namedSources[url] else { return }
+		do {
+			try library.add(preview, includingPrereleases: preview.source.listsOnlyPrereleases)
+			prereleaseSettingChanges += 1
+			draft?.namedSources[url] = nil
+			draft?.includesDevBuilds.insert(url)
+		} catch {
+			draft?.namedSources[url] = .failed(SourceLibrary.message(for: error))
+		}
+	}
+
 	/// Lists an added source's betas or not (#104), from the JSON it has.
 	/// The catalog is built again by whoever changed it.
 	func setIncludesPrereleases(_ include: Bool, for source: SourceRecord) {
@@ -298,14 +419,19 @@ final class SourcesModel {
 	func confirmAdd() {
 		guard let preview = draft?.preview else { return }
 		do {
-			let record = try library.add(preview, includingPrereleases: draft?.includesPrereleases ?? false)
-			prereleaseSettingChanges += 1
-			if preview.source.devSourceURL != nil {
-				Task {
-					await library.readDevBuilds(of: record)
-					devBuildChanges += 1
-				}
+			if preview.isDevSource {
+				// Only the sources the user has: one added later gets its
+				// switch from its menu.
+				let added = (draft?.includesDevBuilds ?? []).filter { addedSource(at: $0) != nil }
+				try library.addDevSource(preview, including: added)
+				devBuildChanges += 1
+				devSourceChanges += 1
+				lastAddedLink = nil
+				draft = nil
+				return
 			}
+			try library.add(preview, includingPrereleases: draft?.includesPrereleases ?? false)
+			prereleaseSettingChanges += 1
 			lastAddedLink = draft?.linkedApp == nil ? nil : draft?.link
 			draft = nil
 		} catch {

@@ -13,12 +13,27 @@ final class SourceLibraryTests: XCTestCase {
 	private var server: FakeServer!
 	private var library: SourceLibrary!
 	private var prereleases: PrereleasePreferences!
+	private var devBuilds: DevBuildPreferences!
+	private var devSources: DevSourceStore!
 
 	override func setUp() async throws {
 		container = try Persistence.makeContainer(inMemory: true)
 		server = FakeServer()
-		prereleases = PrereleasePreferences(defaults: try XCTUnwrap(UserDefaults(suiteName: "SourceLibraryTests.\(UUID().uuidString)")))
-		library = SourceLibrary(context: container.mainContext, fetcher: SourceFetcher(load: server.load), prereleases: prereleases)
+		let defaults = try XCTUnwrap(UserDefaults(suiteName: "SourceLibraryTests.\(UUID().uuidString)"))
+		prereleases = PrereleasePreferences(defaults: defaults)
+		devBuilds = DevBuildPreferences(defaults: defaults)
+		devSources = DevSourceStore(directory: FileManager.default.temporaryDirectory.appending(path: "SourceLibraryTests-\(UUID().uuidString)"))
+		library = SourceLibrary(
+			context: container.mainContext,
+			fetcher: SourceFetcher(load: server.load),
+			prereleases: prereleases,
+			devBuilds: devBuilds,
+			devSources: devSources
+		)
+	}
+
+	override func tearDown() async throws {
+		if let devSources { try? FileManager.default.removeItem(at: devSources.directory) }
 	}
 
 	private func source(name: String, apps: [(String, String)]) -> Data {
@@ -221,6 +236,95 @@ final class SourceLibraryTests: XCTestCase {
 		XCTAssertTrue(builtIn.apps.isEmpty)
 		XCTAssertTrue(try library.addBuiltIn(at: url, name: "Atelier") === builtIn)
 		XCTAssertFalse(prereleases.includes(url), "it keeps its switch")
+	}
+
+	// MARK: Dev sources
+
+	private let devURL = URL(string: "https://example.com/dev.json")!
+
+	/// A Dev file with a build of com.example.a for the source at `url`.
+	private func devFile(name: String = "Example Dev", build: String = "2") -> Data {
+		Data(#"""
+			{"name": "\#(name)", "apps": [
+				{"name": "com.example.a", "bundleIdentifier": "com.example.a", "atelierDevFor": ["example.com/apps.json"], "versions": [
+					{"version": "1.0", "buildVersion": "\#(build)", "marketingVersion": "Dev", "downloadURL": "https://example.com/a-dev.ipa"}
+				]}
+			]}
+			"""#.utf8)
+	}
+
+	/// Added as a Dev source, it's no source: its file is kept apart, and
+	/// the sources the user kept the switch on for in the sheet list it.
+	func testADevSourceIsKeptApartFromSources() async throws {
+		_ = try await added()
+		server.respond(200, devFile())
+		let preview = try await library.preview("example.com/dev.json")
+		XCTAssertTrue(preview.isDevSource)
+		XCTAssertEqual(preview.source.devTargets, [url])
+
+		let entry = try library.addDevSource(preview, including: [url])
+		XCTAssertEqual(entry.name, "Example Dev")
+		XCTAssertEqual(try library.sources().map(\.url), [url], "not a source")
+		XCTAssertEqual(library.devSourceEntries().map(\.url), [devURL])
+		XCTAssertTrue(devBuilds.includes(url))
+		XCTAssertEqual(devSources.sources(for: url).map { $0.entry.url }, [devURL])
+
+		do {
+			_ = try await library.preview("https://example.com/dev.json")
+			XCTFail("Expected the Dev source to be refused")
+		} catch {
+			XCTAssertEqual(error as? SourceLibrary.Problem, .alreadyAdded(name: "Example Dev"))
+		}
+
+		library.removeDevSource(at: devURL)
+		XCTAssertTrue(library.devSourceEntries().isEmpty)
+		XCTAssertTrue(devSources.sources(for: url).isEmpty)
+		XCTAssertFalse(devBuilds.includes(url), "no Dev source has builds for it any more")
+	}
+
+	/// Read again whole. Without a connection its builds stay; a file it
+	/// may no longer read takes them away, and the switch with them, until
+	/// it can again.
+	func testRefreshingADevSource() async throws {
+		_ = try await added()
+		server.respond(200, devFile())
+		try library.addDevSource(try await library.preview("example.com/dev.json"), including: [url])
+
+		server.respond(200, devFile(name: "Renamed Dev", build: "3"))
+		await library.refreshDevSources()
+		XCTAssertEqual(library.devSourceEntries().first?.name, "Renamed Dev")
+		XCTAssertEqual(devSources.source(for: devURL)?.apps.first?.versions.first?.buildVersion, "3")
+
+		server.fail(URLError(.notConnectedToInternet))
+		await library.refreshDevSources()
+		XCTAssertNotNil(library.devSourceEntries().first?.refreshError)
+		XCTAssertFalse(devSources.sources(for: url).isEmpty, "kept while offline")
+
+		server.respond(404, Data())
+		await library.refreshDevSources()
+		XCTAssertTrue(devSources.sources(for: url).isEmpty)
+		XCTAssertEqual(library.devSourceEntries().map(\.url), [devURL], "read again at the next refresh")
+
+		server.respond(200, devFile())
+		await library.refreshDevSources()
+		XCTAssertNil(library.devSourceEntries().first?.refreshError)
+		XCTAssertFalse(devSources.sources(for: url).isEmpty)
+	}
+
+	/// A Dev file added as a source before Dev sources becomes one as soon
+	/// as it names the sources its apps are for, with the switch on for
+	/// those the user has.
+	func testASourceThatNamesSourcesBecomesADevSource() async throws {
+		_ = try await added()
+		server.respond(200, source(name: "Example Dev", apps: [("com.example.a", "1.0")]))
+		let old = try library.add(try await library.preview("example.com/dev.json"))
+
+		server.respond(200, devFile())
+		await library.refresh(old)
+		XCTAssertEqual(try library.sources().map(\.url), [url])
+		XCTAssertEqual(library.devSourceEntries().map(\.url), [devURL])
+		XCTAssertTrue(devBuilds.includes(url))
+		XCTAssertFalse(devSources.sources(for: url).isEmpty)
 	}
 }
 

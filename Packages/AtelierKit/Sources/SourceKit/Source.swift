@@ -29,11 +29,6 @@ public struct Source: Equatable, Sendable {
 	public var apps: [SourceApp]
 	/// In the source's order; the spec says to show them newest first.
 	public var news: [NewsItem]
-	/// Where the source's team keeps its Dev builds: a second source file,
-	/// usually in a private GitHub repo, so that only the people who can
-	/// read that repo can include them (`atelierDevSource`). Not in the
-	/// spec; see `addingDevBuilds(from:)`.
-	public var devSourceURL: URL?
 
 	public init(
 		name: String,
@@ -49,8 +44,7 @@ public struct Source: Equatable, Sendable {
 		isNSFW: Bool = false,
 		featuredAppIDs: [String] = [],
 		apps: [SourceApp] = [],
-		news: [NewsItem] = [],
-		devSourceURL: URL? = nil
+		news: [NewsItem] = []
 	) {
 		self.name = name
 		self.identifier = identifier
@@ -66,7 +60,6 @@ public struct Source: Equatable, Sendable {
 		self.featuredAppIDs = featuredAppIDs
 		self.apps = apps
 		self.news = news
-		self.devSourceURL = devSourceURL
 	}
 
 	/// The first app with this bundle ID.
@@ -143,6 +136,10 @@ public struct SourceApp: Equatable, Sendable, Identifiable {
 	public var patreon: PatreonRequirement?
 	/// The v1 `beta` flag, which some sources still set.
 	public var isBeta: Bool
+	/// In a Dev source, the sources the app's builds are Dev builds for
+	/// (`atelierDevFor`), normalized as an added source's address is. Not
+	/// in the spec; see `Source.isDevSource`.
+	public var devFor: [URL]
 
 	public init(
 		name: String,
@@ -158,7 +155,8 @@ public struct SourceApp: Equatable, Sendable, Identifiable {
 		versions: [AppVersion],
 		permissions: AppPermissions = AppPermissions(),
 		patreon: PatreonRequirement? = nil,
-		isBeta: Bool = false
+		isBeta: Bool = false,
+		devFor: [URL] = []
 	) {
 		self.name = name
 		self.bundleID = bundleID
@@ -174,6 +172,7 @@ public struct SourceApp: Equatable, Sendable, Identifiable {
 		self.permissions = permissions
 		self.patreon = patreon
 		self.isBeta = isBeta
+		self.devFor = devFor
 	}
 
 	/// The source's latest version, whether or not this device can run it.
