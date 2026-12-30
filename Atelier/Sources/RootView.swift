@@ -219,6 +219,8 @@ struct RootView: View {
 		}
 		// Browse's catalog follows the sources: added, refreshed or removed.
 		.task(id: CatalogModel.stamps(sourceRecords)) { catalog.update(from: sourceRecords) }
+		// A Dev source added or removed: its builds come or go.
+		.onChange(of: sources.devSourceChanges) { catalog.devBuildsChanged() }
 		// So does what says a source needs a GitHub sign-in (#134).
 		.modifier(SignInNeededTracking(records: sourceRecords, sources: sources))
 		.onOpenURL { url in

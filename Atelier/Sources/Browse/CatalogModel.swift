@@ -109,26 +109,28 @@ final class CatalogModel {
 	/// The catalog of `records`, parsed off the main thread; also for
 	/// background update runs, which have no Browse (#72). Each source lists
 	/// its betas only while the user includes them (#104), and its team's
-	/// Dev builds too.
+	/// Dev builds, from the Dev sources that name it, while its Include Dev
+	/// Builds is on.
 	static func build(from records: [SourceRecord]) async -> Catalog {
 		let inputs = records.map { record in
 			(
 				info: Catalog.SourceInfo(url: record.url, name: record.name, tintColor: record.tintColor, iconURL: record.iconURL),
 				json: record.json,
 				prereleases: Prereleases.preferences.includes(record.url),
-				devBuilds: DevBuilds.preferences.includes(record.url)
+				devSources: DevBuilds.preferences.includes(record.url) ? DevBuilds.sources(for: record.url).map { $0.source } : []
 			)
 		}
 		let choices = BuildChoices.all()
-		let devSources = DevBuilds.cache
 		return await Task.detached(priority: .userInitiated) {
 			Catalog(sources: inputs.compactMap { input in
 				// A source whose JSON no longer parses keeps its card in
-				// Browse with the error; it just has no apps.
-				guard let json = input.json, let source = try? SourceParser.parse(json).source else { return nil }
+				// Browse with the error; it just has no apps. A Dev source
+				// added as a source before Dev sources shows nothing until
+				// its next refresh makes it one.
+				guard let json = input.json, let source = try? SourceParser.parse(json).source, !source.isDevSource else { return nil }
 				var listed = source.listing(prereleases: input.prereleases)
-				if input.devBuilds, let dev = devSources.source(for: input.info.url) {
-					listed = listed.addingDevBuilds(from: dev)
+				if !input.devSources.isEmpty {
+					listed = listed.addingDevBuilds(from: input.devSources, for: input.info.url)
 				}
 				return (info: input.info, source: BuildChoices.apply(choices, to: listed, at: input.info.url))
 			})
