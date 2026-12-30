@@ -7,6 +7,7 @@
 
 - Signing in with a free Apple ID works again. Since 25 Dec 2026, Apple has turned down every password sign-in that doesn't say which app it comes from, saying the account information was entered incorrectly, and since 22 Dec it has refused most new sign-in machines ("possible environment mismatch"). Atelier now signs in as Xcode, as isideload 1.0.2 and iloader 2.4.8 do, and when Apple refuses a sign-in machine, Atelier makes a new one, up to three times on each server, rather than failing with the same one again (#77).
 - A source added from a link to a file in a GitHub release, as Tether's "Add to AltStore" and "Add to SideStore" buttons link theirs (github.com/…/releases/latest/download/source.json), is now added as that AltStore source, rather than as the GitHub repo it's kept in. A source added this way before stays the repo: remove it and add it again (#80).
+- Atelier deletes the backup index a November test build kept in its data, Application Support/Backup Index, which took up to 0.6 GB on the iPhone and which nothing reads (#87).
 
 ## Behind the scenes
 
