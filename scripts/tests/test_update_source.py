@@ -269,12 +269,14 @@ class DevTests(unittest.TestCase):
 
     def dev(self, version="0.8.1", build="1226"):
         ipa = make_ipa(self.directory.name, version, build)
-        return update_source.dev_entry(ipa, f"https://example.com/dev-{build}.ipa", "The newest build of main.\n• One (#76)",
+        return update_source.dev_entry(ipa, f"https://example.com/dev-{build}.ipa", "The newest build of main.\n• One (#76)", "v0.8.1-alpha",
                                        "2026-12-29T07:49:00Z")
 
-    def test_dev_is_named_without_a_number(self):
+    def test_dev_is_named_after_the_release_it_follows(self):
         entry = self.dev()
-        self.assertEqual(entry["marketingVersion"], "Dev")
+        self.assertEqual(entry["marketingVersion"], "0.8.1-alpha-current")
+        self.assertEqual(update_source.dev_name("v1.0.0"), "1.0.0-current")
+        self.assertEqual(update_source.dev_name(None), "Dev", "before the first release")
         self.assertEqual((entry["version"], entry["buildVersion"]), ("0.8.1", "1226"), "the IPA's own, which AltStore checks")
         self.assertEqual(entry["localizedDescription"], "The newest build of main.\n• One (#76)")
         self.assertEqual(entry["minOSVersion"], "17.0")
@@ -284,7 +286,7 @@ class DevTests(unittest.TestCase):
         dev = update_source.dev_source(self.source, self.dev(), "abc123", SOURCE_URL)
         self.assertEqual((dev["name"], dev["identifier"], dev["atelierCommit"]), ("Atelier Dev", "com.atelier.source.dev", "abc123"))
         [app] = dev["apps"]
-        self.assertEqual([(v["marketingVersion"], v["buildVersion"]) for v in app["versions"]], [("Dev", "1226")])
+        self.assertEqual([(v["marketingVersion"], v["buildVersion"]) for v in app["versions"]], [("0.8.1-alpha-current", "1226")])
         listed = self.source["apps"][0]
         self.assertEqual({k: v for k, v in app.items() if k not in ("versions", "atelierDevFor")},
                          {k: v for k, v in listed.items() if k != "versions"},
@@ -312,7 +314,7 @@ class DevTests(unittest.TestCase):
     def test_dev_is_only_for_atelier(self):
         ipa = make_ipa(self.directory.name, "0.8.1", "1226", bundle_id="com.other.app")
         with self.assertRaises(update_source.Error):
-            update_source.dev_entry(ipa, "https://example.com/x.ipa", "Notes")
+            update_source.dev_entry(ipa, "https://example.com/x.ipa", "Notes", "v0.8.1-alpha")
         with self.assertRaises(update_source.Error):
             update_source.dev_source({"apps": []}, self.dev(), "abc123", SOURCE_URL)
 

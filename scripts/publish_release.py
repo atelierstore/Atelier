@@ -550,7 +550,7 @@ def publish_dev(repo, dev_repo, commit, ipa, token, dev_token, directory="."):
     name = f"Atelier-dev-{build}.ipa"
     download_url = upload(dev_repo, release, ipa, dev_token, name=name)
     print(f"Uploaded {download_url}")
-    entry = update_source.dev_entry(ipa, download_url, notes)
+    entry = update_source.dev_entry(ipa, download_url, notes, release_tag)
     dev = update_source.dumps(update_source.dev_source(json.loads(source_json), entry, commit, address)).encode()
     swap_file(dev_repo, DEV_PATH, lambda current: dev, f"Atelier Dev, build {build}", dev_token, DEV_BRANCH)
     print(f"Updated {DEV_PATH}: https://raw.githubusercontent.com/{dev_repo}/{DEV_BRANCH}/{DEV_PATH}")

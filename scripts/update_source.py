@@ -61,10 +61,14 @@ import zipfile
 # keep looking for it. JSON takes no comments, so it's noted here.
 TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "release" / "source-template.json"
 SELF_BUNDLE_ID = "com.atelier.app"
-# What Atelier shows for main's newest build, in place of its version and
-# build number: the build keeps the last release's version and has a higher
-# build number, so Atelier offers it as an update all the same.
+# The Dev source's name, after its source's, and its release's on GitHub.
 DEV_NAME = "Dev"
+# What Atelier shows for main's newest build, in place of its version and
+# build number: the release it follows, as main's history has it, and this,
+# as 0.8.1-alpha-current; or DEV_NAME before the first release. The build
+# keeps the last release's version and has a higher build number, so Atelier
+# offers it as an update all the same: it compares those, not this name.
+CURRENT_SUFFIX = "-current"
 INFO_PLIST = re.compile(r"^Payload/[^/]+\.app/Info\.plist$")
 PNG = b"\x89PNG\r\n\x1a\n"
 # A screenshot's name goes into its URL as it is.
@@ -218,9 +222,16 @@ def update(template, published, ipa, release, download_url, notes=None, date=Non
     return source
 
 
-def dev_entry(ipa, download_url, notes, date=None):
-    """Main's build as dev.json lists it: named Dev, with the IPA's version
-    and build number, size and SHA-256, and `notes` as its What's New."""
+def dev_name(release):
+    """What Atelier shows for main's build that follows the release tagged
+    `release`: 0.8.1-alpha-current for v0.8.1-alpha."""
+    return f"{release.removeprefix('v')}{CURRENT_SUFFIX}" if release else DEV_NAME
+
+
+def dev_entry(ipa, download_url, notes, release, date=None):
+    """Main's build as dev.json lists it: named after `release`, the last
+    release before it (dev_name), with the IPA's version and build number,
+    size and SHA-256, and `notes` as its What's New."""
     info = app_info(ipa)
     version = info.get("CFBundleShortVersionString")
     build = str(info.get("CFBundleVersion", ""))
@@ -232,7 +243,7 @@ def dev_entry(ipa, download_url, notes, date=None):
         raise Error(f"download URL isn't https: {download_url}")
     entry = {
         "version": version,
-        "marketingVersion": DEV_NAME,
+        "marketingVersion": dev_name(release),
         "buildVersion": build,
         "date": date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "localizedDescription": notes,

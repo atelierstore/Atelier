@@ -582,7 +582,7 @@ class DevTests(unittest.TestCase):
         self.assertEqual(app["atelierDevFor"], [f"https://raw.githubusercontent.com/{REPO}/source/source.json"],
                          "the source it's a Dev build for, where source.json is served")
         self.assertEqual(app["versions"], [entry])
-        self.assertEqual((entry["marketingVersion"], entry["buildVersion"]), ("Dev", "1226"))
+        self.assertEqual((entry["marketingVersion"], entry["buildVersion"]), ("0.8.1-alpha-current", "1226"))
         self.assertEqual(entry["downloadURL"], f"https://github.com/{DEV_REPO}/releases/download/dev/Atelier-dev-1226.ipa")
         self.assertEqual(github.source, released_source(), "source.json stays releases only")
         writes = [(method, path) for method, path, _ in github.calls if method in ("PUT", "PATCH", "POST")]
