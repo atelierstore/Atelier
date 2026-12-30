@@ -37,9 +37,11 @@ and AltStore checks the IPA against the source), shown as 0.1.0-alpha
 
 Main's newest build goes elsewhere, as Dev, for Atelier's team only:
 publish_release.py's dev command lists it in dev.json (dev_entry and
-dev_source), in the private repo the template's atelierDevSource names.
-Atelier reads it through the user's GitHub account, so only people who can
-read that repo see it, and only while it's newer than every release.
+dev_source), in a private repo, with atelierDevFor naming source.json as the
+source it's a Dev build for. Atelier reads it through the user's GitHub
+account, so only people who can read that repo see it, and only while it's
+newer than every release. Builds from before Dev sources find dev.json
+through the template's atelierDevSource instead.
 """
 
 import argparse
@@ -59,10 +61,14 @@ import zipfile
 # keep looking for it. JSON takes no comments, so it's noted here.
 TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "release" / "source-template.json"
 SELF_BUNDLE_ID = "com.atelier.app"
-# What Atelier shows for main's newest build, in place of its version and
-# build number: the build keeps the last release's version and has a higher
-# build number, so Atelier offers it as an update all the same.
+# The Dev source's name, after its source's, and its release's on GitHub.
 DEV_NAME = "Dev"
+# What Atelier shows for main's newest build, in place of its version and
+# build number: the release it follows, as main's history has it, and this,
+# as 0.8.1-alpha-current; or DEV_NAME before the first release. The build
+# keeps the last release's version and has a higher build number, so Atelier
+# offers it as an update all the same: it compares those, not this name.
+CURRENT_SUFFIX = "-current"
 INFO_PLIST = re.compile(r"^Payload/[^/]+\.app/Info\.plist$")
 PNG = b"\x89PNG\r\n\x1a\n"
 # A screenshot's name goes into its URL as it is.
@@ -216,9 +222,16 @@ def update(template, published, ipa, release, download_url, notes=None, date=Non
     return source
 
 
-def dev_entry(ipa, download_url, notes, date=None):
-    """Main's build as dev.json lists it: named Dev, with the IPA's version
-    and build number, size and SHA-256, and `notes` as its What's New."""
+def dev_name(release):
+    """What Atelier shows for main's build that follows the release tagged
+    `release`: 0.8.1-alpha-current for v0.8.1-alpha."""
+    return f"{release.removeprefix('v')}{CURRENT_SUFFIX}" if release else DEV_NAME
+
+
+def dev_entry(ipa, download_url, notes, release, date=None):
+    """Main's build as dev.json lists it: named after `release`, the last
+    release before it (dev_name), with the IPA's version and build number,
+    size and SHA-256, and `notes` as its What's New."""
     info = app_info(ipa)
     version = info.get("CFBundleShortVersionString")
     build = str(info.get("CFBundleVersion", ""))
@@ -230,7 +243,7 @@ def dev_entry(ipa, download_url, notes, date=None):
         raise Error(f"download URL isn't https: {download_url}")
     entry = {
         "version": version,
-        "marketingVersion": DEV_NAME,
+        "marketingVersion": dev_name(release),
         "buildVersion": build,
         "date": date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "localizedDescription": notes,
@@ -243,15 +256,20 @@ def dev_entry(ipa, download_url, notes, date=None):
     return entry
 
 
-def dev_source(source, entry, commit):
+def dev_source(source, entry, commit, address):
     """dev.json: a source with Atelier as `source` lists it, but with `entry`
     its only version, and the commit it's built from (atelierCommit), which
-    the next build is compared with. Atelier adds its versions to the app
-    source.json lists."""
+    the next build is compared with. Atelier's app names `address`, where
+    `source` is served, in atelierDevFor: Atelier adds its versions to the
+    app that source lists, and takes Dev builds for its own source from this
+    dev.json only."""
+    if not address.startswith("https://"):
+        raise Error(f"the source's address isn't https: {address}")
     apps = [app for app in source.get("apps", []) if app.get("bundleIdentifier") == SELF_BUNDLE_ID]
     if len(apps) != 1:
         raise Error(f"the source has no app with bundle ID {SELF_BUNDLE_ID}")
-    app = {key: value for key, value in apps[0].items() if key != "versions"}
+    app = {key: value for key, value in apps[0].items() if key not in ("versions", "atelierDevFor")}
+    app["atelierDevFor"] = [address]
     app["versions"] = [entry]
     return {
         "name": f"{source.get('name', 'Atelier')} {DEV_NAME}",
@@ -259,6 +277,22 @@ def dev_source(source, entry, commit):
         "atelierCommit": commit,
         "apps": [app],
     }
+
+
+def naming_dev_for(dev, address):
+    """dev.json with Atelier's app naming `address` in atelierDevFor, as
+    dev_source writes it, for a Dev published before it did; the same dev
+    when it already does."""
+    if all(app.get("atelierDevFor") == [address]
+           for app in dev.get("apps", []) if app.get("bundleIdentifier") == SELF_BUNDLE_ID):
+        return dev
+    apps = []
+    for app in dev.get("apps", []):
+        if app.get("bundleIdentifier") == SELF_BUNDLE_ID:
+            app = {key: value for key, value in app.items() if key not in ("versions", "atelierDevFor")} \
+                | {"atelierDevFor": [address], "versions": app.get("versions", [])}
+        apps.append(app)
+    return {**dev, "apps": apps}
 
 
 def naming_dev_source(source, address):

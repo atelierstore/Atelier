@@ -253,6 +253,10 @@ class UpdateSourceTests(unittest.TestCase):
         self.assertEqual(json.loads(output.read_text())["apps"][0]["versions"][0]["version"], "0.1.0")
 
 
+# Where Atelier reads its own source (SelfUpdate.sourceURL in the app).
+SOURCE_URL = "https://raw.githubusercontent.com/atelierstore/Atelier/source/source.json"
+
+
 class DevTests(unittest.TestCase):
     """Main's newest build, listed as Dev in dev.json for Atelier's team."""
 
@@ -265,34 +269,54 @@ class DevTests(unittest.TestCase):
 
     def dev(self, version="0.8.1", build="1226"):
         ipa = make_ipa(self.directory.name, version, build)
-        return update_source.dev_entry(ipa, f"https://example.com/dev-{build}.ipa", "The newest build of main.\n• One (#76)",
+        return update_source.dev_entry(ipa, f"https://example.com/dev-{build}.ipa", "The newest build of main.\n• One (#76)", "v0.8.1-alpha",
                                        "2026-12-29T07:49:00Z")
 
-    def test_dev_is_named_without_a_number(self):
+    def test_dev_is_named_after_the_release_it_follows(self):
         entry = self.dev()
-        self.assertEqual(entry["marketingVersion"], "Dev")
+        self.assertEqual(entry["marketingVersion"], "0.8.1-alpha-current")
+        self.assertEqual(update_source.dev_name("v1.0.0"), "1.0.0-current")
+        self.assertEqual(update_source.dev_name(None), "Dev", "before the first release")
         self.assertEqual((entry["version"], entry["buildVersion"]), ("0.8.1", "1226"), "the IPA's own, which AltStore checks")
         self.assertEqual(entry["localizedDescription"], "The newest build of main.\n• One (#76)")
         self.assertEqual(entry["minOSVersion"], "17.0")
         self.assertEqual(len(entry["sha256"]), 64)
 
     def test_dev_json_lists_atelier_with_dev_alone(self):
-        dev = update_source.dev_source(self.source, self.dev(), "abc123")
+        dev = update_source.dev_source(self.source, self.dev(), "abc123", SOURCE_URL)
         self.assertEqual((dev["name"], dev["identifier"], dev["atelierCommit"]), ("Atelier Dev", "com.atelier.source.dev", "abc123"))
         [app] = dev["apps"]
-        self.assertEqual([(v["marketingVersion"], v["buildVersion"]) for v in app["versions"]], [("Dev", "1226")])
+        self.assertEqual([(v["marketingVersion"], v["buildVersion"]) for v in app["versions"]], [("0.8.1-alpha-current", "1226")])
         listed = self.source["apps"][0]
-        self.assertEqual({k: v for k, v in app.items() if k != "versions"}, {k: v for k, v in listed.items() if k != "versions"},
+        self.assertEqual({k: v for k, v in app.items() if k not in ("versions", "atelierDevFor")},
+                         {k: v for k, v in listed.items() if k != "versions"},
                          "the app as source.json lists it, for Atelier to add Dev to")
         self.assertEqual(len(listed["versions"]), 1, "source.json is left as it was")
         self.assertNotIn("news", dev)
 
+    def test_dev_json_names_the_source_it_is_a_dev_build_for(self):
+        dev = update_source.dev_source(self.source, self.dev(), "abc123", SOURCE_URL)
+        [app] = dev["apps"]
+        self.assertEqual(app["atelierDevFor"], [SOURCE_URL], "SelfUpdate.sourceURL, Atelier's built-in source")
+        self.assertEqual(list(app)[-2:], ["atelierDevFor", "versions"])
+        stale = {**self.source, "apps": [{**self.source["apps"][0], "atelierDevFor": ["https://example.com/old.json"]}]}
+        self.assertEqual(update_source.dev_source(stale, self.dev(), "abc123", SOURCE_URL)["apps"][0]["atelierDevFor"], [SOURCE_URL])
+        with self.assertRaises(update_source.Error):
+            update_source.dev_source(self.source, self.dev(), "abc123", "http://example.com/source.json")
+
+    def test_naming_the_source_in_dev_json_published_before(self):
+        dev = update_source.dev_source(self.source, self.dev(), "abc123", SOURCE_URL)
+        published = {**dev, "apps": [{k: v for k, v in dev["apps"][0].items() if k != "atelierDevFor"}]}
+        self.assertEqual(update_source.naming_dev_for(published, SOURCE_URL), dev)
+        self.assertEqual(list(update_source.naming_dev_for(published, SOURCE_URL)["apps"][0]), list(dev["apps"][0]))
+        self.assertIs(update_source.naming_dev_for(dev, SOURCE_URL), dev)
+
     def test_dev_is_only_for_atelier(self):
         ipa = make_ipa(self.directory.name, "0.8.1", "1226", bundle_id="com.other.app")
         with self.assertRaises(update_source.Error):
-            update_source.dev_entry(ipa, "https://example.com/x.ipa", "Notes")
+            update_source.dev_entry(ipa, "https://example.com/x.ipa", "Notes", "v0.8.1-alpha")
         with self.assertRaises(update_source.Error):
-            update_source.dev_source({"apps": []}, self.dev(), "abc123")
+            update_source.dev_source({"apps": []}, self.dev(), "abc123", SOURCE_URL)
 
     def test_the_template_names_dev_json_and_releases_keep_it(self):
         address = "https://raw.githubusercontent.com/atelierstore/atelier-dev/main/dev.json"
