@@ -160,6 +160,7 @@ private struct Parser {
 				seen.insert(app.bundleID)
 				if let position = positions[app.id] {
 					apps[position].versions += app.versions
+					apps[position].devFor += app.devFor.filter { !apps[position].devFor.contains($0) }
 					merged.insert(position)
 				} else {
 					positions[app.id] = apps.count
@@ -208,20 +209,25 @@ private struct Parser {
 			isNSFW: bool(json["nsfw"]) ?? false,
 			featuredAppIDs: featured,
 			apps: apps,
-			news: news,
-			devSourceURL: devSourceURL(json["atelierDevSource"])
+			news: news
 		)
 	}
 
-	/// `atelierDevSource`: only an https URL, as the file is read with the
-	/// user's GitHub account.
-	mutating func devSourceURL(_ value: Any?) -> URL? {
-		guard value != nil else { return nil }
-		guard let url = url(value), url.scheme?.lowercased() == "https" else {
-			warn("atelierDevSource", "not an https URL; ignored")
-			return nil
+	/// `atelierDevFor`: the sources an app in a Dev source is built for, one
+	/// address or a list, each normalized as an added source's is, so they
+	/// compare equal. Only https, as source addresses are.
+	mutating func devFor(_ value: Any?, path: String) -> [URL] {
+		guard let value else { return [] }
+		let items = value as? [Any] ?? [value]
+		var urls: [URL] = []
+		for (index, item) in items.enumerated() {
+			guard let text = string(item), let url = try? SourceLink.sourceURL(from: text) else {
+				warn("\(path).atelierDevFor[\(index)]", "not a source's https address; ignored")
+				continue
+			}
+			if !urls.contains(url) { urls.append(url) }
 		}
-		return url
+		return urls
 	}
 
 	// MARK: Apps
@@ -274,7 +280,8 @@ private struct Parser {
 			versions: versions,
 			permissions: permissions(json["appPermissions"], path: "\(path).appPermissions"),
 			patreon: patreon(json["patreon"]),
-			isBeta: bool(json["beta"]) ?? false
+			isBeta: bool(json["beta"]) ?? false,
+			devFor: devFor(json["atelierDevFor"], path: path)
 		)
 	}
 

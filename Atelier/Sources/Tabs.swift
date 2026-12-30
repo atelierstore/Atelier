@@ -910,6 +910,7 @@ struct SettingsView: View {
 				} footer: {
 					Text("Atelier checks your sources from time to time. It tells you when your apps have updates, and when a source marks news as important.")
 				}
+				DeveloperSection()
 				Section("About") {
 					VersionRow(version: version)
 					NavigationLink {
@@ -948,6 +949,26 @@ struct SettingsView: View {
 			.onChange(of: notifyNews) { _, on in
 				if on { Task { await CertificateNotifications.requestAuthorization() } }
 			}
+		}
+	}
+}
+
+/// Settings › Developer (30 Dec 2026), in plain sight: Dev sources, for
+/// testing apps before they're released, which stay out of the add sheet,
+/// Sources and each source's menu until they're turned on here.
+private struct DeveloperSection: View {
+	@Environment(SourcesModel.self) private var sources
+
+	var body: some View {
+		Section {
+			Toggle("Dev Sources", isOn: Binding(
+				get: { sources.devSourcesOn },
+				set: { sources.setDevSourcesOn($0) }
+			))
+		} header: {
+			Text("Developer")
+		} footer: {
+			Text("For testing apps before they're released. A Dev source, from an app's team, gives apps in your sources their Dev builds as updates. Off, none are listed, and your Dev sources are kept.")
 		}
 	}
 }

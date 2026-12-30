@@ -47,19 +47,29 @@ Add it in any AltStore-compatible app to see new releases. Atelier lists itself 
 
 ### Dev builds, for Atelier's team
 
-Each build of `main` that changes the app is also published as **Dev**, for Atelier's team only: in the private repo [atelierstore/atelier-dev](https://github.com/atelierstore/atelier-dev), which `source.json` names as `atelierDevSource`. If your GitHub account can read that repo, sign in to GitHub in Atelier (Browse › Sources), then touch and hold Atelier's source and turn on **Include Dev Builds**. Anyone else, and other AltStore apps, only get releases.
+Each build of `main` that changes the app is also published as a Dev build, named after the release it follows, as `0.8.1-alpha-current`, for Atelier's team only: in the private repo [atelierstore/atelier-dev](https://github.com/atelierstore/atelier-dev), whose `dev.json` is a Dev source for Atelier's own source. If your GitHub account can read that repo, sign in to GitHub in Atelier (Browse › Sources), turn on **Settings › Developer › Dev Sources**, then add `https://raw.githubusercontent.com/atelierstore/atelier-dev/main/dev.json` on the **Dev** tab of **Add Source**. Atelier's source then gets **Include Dev Builds** in its touch-and-hold menu. Anyone else, and other AltStore apps, only get releases. Atelier takes its own Dev builds from that file alone, as an update of Atelier gets your certificates and Apple ID sign-in.
 
 Dev hasn't been tried on an iPhone when it's published. It keeps the last release's version with a higher build number, so Atelier offers it as an update, and only while it's newer than every release.
 
-### Dev builds for your own app's team
+### Dev sources, for your own apps' teams
 
-Any AltStore source can offer its team's builds the same way. Add the address of a second source file, kept in a private GitHub repo, at the top level of your source:
+A Dev source gives its builds to the sources you name, app by app. It's a source file, usually kept in a private GitHub repo, whose apps each name the sources they're Dev builds for:
 
 ```json
-"atelierDevSource": "https://raw.githubusercontent.com/OWNER/PRIVATE-REPO/main/dev.json"
+{
+  "name": "My Apps Dev",
+  "apps": [{
+    "name": "My App",
+    "bundleIdentifier": "com.example.myapp",
+    "atelierDevFor": ["https://example.com/apps.json"],
+    "versions": [{"version": "1.2", "buildVersion": "58", "marketingVersion": "1.2-current", "downloadURL": "…", "size": 12345678}]
+  }]
+}
 ```
 
-`dev.json` is a source itself: a `name`, and `apps` with each app's `bundleIdentifier`, `name` and the `versions` your team should get, whose IPAs can be that repo's release assets. Atelier reads it through the user's GitHub account, so only people who can read the repo see **Include Dev Builds** in the source's menu. Atelier adds each app's versions, as betas, to the app with the same bundle ID and name (or the only one with that bundle ID), while they're newer than every version the source lists; an app the source doesn't list yet is added after the others. Name a build with a word, as `"marketingVersion": "Dev"`, or with a number, as `"0.10 Dev 3"`. If the repo belongs to an organization that limits which apps can read its repos, an owner has to approve Atelier first.
+`atelierDevFor` is one source's address or a list of them, so one Dev source can serve several apps in different sources. A GitHub repo whose releases have IPAs counts too, by its address or as `owner/repo`. Your team turns on **Settings › Developer › Dev Sources**, which is off until then, and adds the file's address on the **Dev** tab of **Add Source**: Atelier shows whose it is and the builds it has for each source, and adds it as a Dev source rather than a source, so it adds nothing to Browse. A Dev source's address typed on the AltStore tab offers to move to the Dev tab. Each source it names that you have gets **Include Dev Builds** in its touch-and-hold menu, on from the start; a source you don't have yet can be added from the same sheet. Dev sources are listed in Browse › Sources, under Dev Builds, to add more or remove them. With Dev Sources off, no Dev builds are listed, and the Dev sources you added are kept for when it's back on.
+
+Atelier reads the file through the user's GitHub account, so only people who can read the repo get its builds. It adds each app's versions, as betas, to the app with the same bundle ID and name in the source it names (or the only one with that bundle ID), while they're newer than every version that source lists, so they show as that app's updates; an app the source doesn't list yet is added after the others. Name a build after the release it follows, as `"marketingVersion": "1.2-current"`, or with a word, as `"Dev"`. If the repo belongs to an organization that limits which apps can read its repos, an owner has to approve Atelier first. A source naming its own Dev file with `atelierDevSource`, as before, is no longer read.
 
 ## After installing
 

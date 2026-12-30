@@ -3,12 +3,14 @@ import AtelierCore
 import SourceKit
 import SwiftUI
 
-/// The add sheet: an AltStore source's address (typed, pasted or scanned) or
-/// a GitHub repo. What it names loads under the field, with who runs it, so
-/// the user decides with that in front of them before tapping Add Source
-/// (#83). Links from the web open the sheet with their source loading, on
-/// its own tab only, as what kind of source it is is known (3 Nov), and
-/// links to an app or an install say first why the source is needed (#93).
+/// The add sheet: an AltStore source's address (typed, pasted or scanned), a
+/// GitHub repo, or, while Settings › Developer › Dev Sources is on, a Dev
+/// source's address (30 Dec 2026). What it names loads under the field,
+/// with who runs it, so the user decides with that in front of them before
+/// tapping Add Source (#83). Links from the web open the sheet with their
+/// source loading, on its own tab only, as what kind of source it is is
+/// known (3 Nov), and links to an app or an install say first why the
+/// source is needed (#93).
 struct SourceAddView: View {
 	@Environment(SourcesModel.self) private var model
 
@@ -22,24 +24,30 @@ struct SourceAddView: View {
 							.padding(.top, 8)
 					}
 				} else {
+					// Short enough for three on an iPhone SE; the title says
+					// the rest.
 					Picker("Kind", selection: Binding(
 						get: { model.draft?.tab ?? .altStore },
 						set: { model.select($0) }
 					)) {
-						Text("AltStore Source").tag(SourcesModel.Draft.Tab.altStore)
+						Text("AltStore").tag(SourcesModel.Draft.Tab.altStore)
 						Text("GitHub").tag(SourcesModel.Draft.Tab.gitHub)
+						if model.devSourcesOn {
+							Text("Dev").tag(SourcesModel.Draft.Tab.dev)
+						}
 					}
 					.pickerStyle(.segmented)
 					.padding(.horizontal)
 					.padding(.vertical, 8)
 				}
 				switch model.draft?.tab ?? .altStore {
-				case .altStore: AltStoreSourceForm()
+				case .altStore: SourceURLForm(isDev: false)
 				case .gitHub: GitHubRepoPicker()
+				case .dev: SourceURLForm(isDev: true)
 				}
 			}
 			.background(Color(.systemGroupedBackground))
-			.navigationTitle("Add Source")
+			.navigationTitle(model.draft?.tab == .dev ? "Add Dev Source" : "Add Source")
 			.navigationBarTitleDisplayMode(.inline)
 			.toolbar {
 				ToolbarItem(placement: .cancellationAction) {
@@ -99,22 +107,26 @@ private struct LinkNote: View {
 	}
 }
 
-/// The AltStore Source tab: the address, with Paste and Scan QR Code in the
-/// field, and the source under it once it loads (#83).
-private struct AltStoreSourceForm: View {
+/// The AltStore Source tab, and the Dev tab, which share its field: the
+/// address, with Paste and Scan QR Code in the field, and the source under
+/// it once it loads (#83). A file of the other kind says so, and moves over
+/// (30 Dec 2026).
+private struct SourceURLForm: View {
+	/// The Dev tab, for a Dev source.
+	let isDev: Bool
 	@Environment(SourcesModel.self) private var model
 	@State private var isScanning = false
 	@FocusState private var isFocused: Bool
 
 	var body: some View {
 		let draft = model.draft
-		let preview = draft?.preview(on: .altStore)
+		let preview = draft?.preview(on: isDev ? .dev : .altStore)
 		let isChecking = draft?.isChecking ?? false
 		VStack(spacing: 0) {
 			Form {
 				Section {
 					HStack(spacing: 8) {
-						TextField("example.com/apps.json", text: Binding(
+						TextField(isDev ? "example.com/dev.json" : "example.com/apps.json", text: Binding(
 							get: { model.draft?.input ?? "" },
 							set: { model.setInput($0) }
 						))
@@ -152,9 +164,9 @@ private struct AltStoreSourceForm: View {
 						.disabled(isChecking)
 					}
 				} header: {
-					Text("Source URL")
+					Text(isDev ? "Dev Source URL" : "Source URL")
 				} footer: {
-					if preview == nil {
+					if preview == nil, !isDev {
 						Text("AltStore, SideStore and Feather sources work.")
 					}
 				}
@@ -167,11 +179,18 @@ private struct AltStoreSourceForm: View {
 				}
 
 				if let preview {
-					SourceToAdd(preview: preview)
+					switch (isDev, preview.isDevSource) {
+					case (false, false): SourceToAdd(preview: preview)
+					case (true, true): DevSourceToAdd(preview: preview)
+					case (false, true): OtherKindNote(preview: preview, isDevSource: true)
+					case (true, false): OtherKindNote(preview: preview, isDevSource: false)
+					}
+				} else if isDev, draft?.error == nil, !isChecking {
+					DevSourcesExplained()
 				}
 			}
 			.listSectionSpacing(preview == nil ? .default : .compact)
-			if preview != nil {
+			if let preview, preview.isDevSource == isDev {
 				AddSourceButton()
 			}
 		}
@@ -186,6 +205,94 @@ private struct AltStoreSourceForm: View {
 				isScanning = false
 				model.add(link: code)
 			}
+		}
+	}
+}
+
+/// A file of the other kind than the tab's (30 Dec 2026): a Dev source on
+/// the AltStore Source tab, or a source on the Dev tab. It isn't added
+/// there: the note says what it is, and moves it to its own tab, loaded. A
+/// Dev source while Dev sources are off only says where to turn them on,
+/// with no shortcut, so a link alone can't get anyone to add one.
+private struct OtherKindNote: View {
+	let preview: SourceLibrary.Preview
+	/// What the file is: a Dev source, or a source.
+	let isDevSource: Bool
+	@Environment(SourcesModel.self) private var model
+
+	var body: some View {
+		Section {
+			VStack(alignment: .leading, spacing: 12) {
+				// The button stays an element of its own for VoiceOver.
+				HStack(spacing: 14) {
+					if isDevSource {
+						DevSourceIcon(size: 52)
+					} else {
+						SourceIcon(url: preview.source.effectiveIconURL, tint: preview.source.effectiveTintColor, size: 52)
+							.accessibilityHidden(true)
+					}
+					VStack(alignment: .leading, spacing: 3) {
+						Text(isDevSource ? "This is a Dev source" : "This is a source")
+							.font(.headline)
+						Text(message)
+							.font(.subheadline)
+							.foregroundStyle(.secondary)
+					}
+					.frame(maxWidth: .infinity, alignment: .leading)
+				}
+				.accessibilityElement(children: .combine)
+				if !isDevSource || model.devSourcesOn {
+					Button {
+						model.select(isDevSource ? .dev : .altStore)
+					} label: {
+						Text(isDevSource ? "Add as Dev Source…" : "Add as Source…")
+							.bold()
+							.frame(maxWidth: .infinity)
+					}
+					.buttonStyle(.bordered)
+					.controlSize(.large)
+				}
+			}
+			.padding(14)
+			.background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+			.overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.tint, lineWidth: 2))
+			.listRowInsets(EdgeInsets())
+			.listRowBackground(Color.clear)
+		}
+	}
+
+	private var message: String {
+		let name = preview.source.name
+		if !isDevSource {
+			return "\(name) doesn't name sources for its apps. Add it as a source to see its apps in Browse."
+		}
+		if model.devSourcesOn {
+			return "\(name) gives Dev builds to the sources it names, and doesn't show in Browse."
+		}
+		return "\(name) gives Dev builds to the sources it names. To add it, turn on Dev Sources in Settings › Developer."
+	}
+}
+
+/// What a Dev source does, on the Dev tab before one loads (30 Dec 2026).
+private struct DevSourcesExplained: View {
+	var body: some View {
+		Section("How it works") {
+			row("hammer.fill", .orange, "It names the sources and repos its apps are in. Each one you have gets **Include Dev Builds**.")
+			row("arrow.up.circle", .blue, "Its builds are updates in the source you installed the app from.")
+			row("eye.slash", .gray, "It doesn't show in Browse. Find it under Dev Builds in Sources.")
+		}
+	}
+
+	private func row(_ symbol: String, _ color: Color, _ text: LocalizedStringKey) -> some View {
+		HStack(alignment: .top, spacing: 12) {
+			Image(systemName: symbol)
+				.font(.system(size: 15, weight: .semibold))
+				.foregroundStyle(color)
+				.frame(width: 30, height: 30)
+				.background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+				.accessibilityHidden(true)
+			Text(text)
+				.font(.subheadline)
 		}
 	}
 }
@@ -281,6 +388,145 @@ struct SourceToAdd: View {
 	}
 }
 
+/// A Dev source being added (30 Dec 2026), which shows as no source: whose
+/// it is, then for each source it names, the Dev builds it has for that
+/// source's apps, with Include Dev Builds for a source the user has, or
+/// Add for one they don't, and who decides what they install.
+struct DevSourceToAdd: View {
+	let preview: SourceLibrary.Preview
+
+	var body: some View {
+		Section {
+			HStack(spacing: 12) {
+				DevSourceIcon(size: 44)
+				VStack(alignment: .leading, spacing: 2) {
+					Text(preview.source.name)
+						.font(.headline)
+					Text("Dev builds · \(preview.domain)")
+						.font(.subheadline)
+						.foregroundStyle(.secondary)
+				}
+			}
+			.accessibilityElement(children: .combine)
+		}
+
+		ForEach(preview.source.devTargets, id: \.self) { target in
+			NamedSourceSection(preview: preview, target: target)
+		}
+
+		Section {
+			Label {
+				Text("Whoever can change this file decides what you install for these apps, including updates. Only add Dev builds from developers you trust.")
+			} icon: {
+				Image(systemName: "exclamationmark.shield.fill")
+					.foregroundStyle(.orange)
+			}
+			.font(.subheadline)
+		}
+	}
+}
+
+/// A source a Dev source being added names, and the Dev builds it has for
+/// its apps: with Include Dev Builds when the user has the source, Add when
+/// they don't. Atelier takes its own Dev builds from atelier-dev alone.
+private struct NamedSourceSection: View {
+	let preview: SourceLibrary.Preview
+	let target: URL
+	@Environment(SourcesModel.self) private var model
+
+	var body: some View {
+		let added = model.addedSource(at: target)
+		let named = model.draft?.namedSources[target]
+		let serves = DevBuilds.serves(preview.url, target)
+		let name = model.sourceName(at: target)
+		// A GitHub repo by its owner and name, as the file names it.
+		let repo = GitHubRepo(sourceURL: target)
+		Section {
+			ForEach(preview.source.devApps(for: target)) { app in
+				DevAppRow(app: app)
+			}
+			if !serves {
+				EmptyView()
+			} else if added != nil {
+				Toggle("Include Dev Builds", isOn: Binding(
+					get: { model.draft?.includesDevBuilds.contains(target) ?? false },
+					set: { model.setIncludesDevBuilds($0, forNamed: target) }
+				))
+			} else if case .loaded? = named {
+				Button("Add \(repo?.name ?? name)") { model.addNamedSource(target) }
+			} else if case .loading? = named {
+				// Where Add comes, so nothing moves once it loads.
+				HStack {
+					Text("Add \(repo?.name ?? name)")
+					Spacer()
+					ProgressView()
+				}
+				.foregroundStyle(.secondary)
+			}
+		} header: {
+			HStack(spacing: 6) {
+				if let added {
+					SourceIcon(url: added.iconURL, tint: added.tintColor, size: 18)
+				} else if repo != nil {
+					GitHubMark(size: 16)
+				} else if case .loaded(let source)? = named {
+					SourceIcon(url: source.source.effectiveIconURL, tint: source.source.effectiveTintColor, size: 18)
+				}
+				Text("For \(repo?.description ?? name)")
+			}
+			// Names as they're spelled, not in capitals.
+			.textCase(nil)
+		} footer: {
+			if let note = note(added: added != nil, named: named, serves: serves, name: name, isRepo: repo != nil) {
+				Text(note)
+			}
+		}
+	}
+
+	/// Under the section: why there's no switch, if there's none.
+	private func note(added: Bool, named: SourcesModel.NamedSource?, serves: Bool, name: String, isRepo: Bool) -> String? {
+		if !serves { return "Atelier only takes its own Dev builds from atelierstore/atelier-dev." }
+		if added { return nil }
+		let kind = isRepo ? "repo" : "source"
+		switch named {
+		case .loaded? where isRepo:
+			return "You haven't added this repo. Whoever can publish its releases decides what you install from it."
+		case .loaded(let source)?:
+			return "You haven't added \(name). Whoever runs \(source.domain) decides what you install from it."
+		case .failed(let message)?:
+			return "You haven't added this \(kind), and it couldn't be loaded: \(message)"
+		case .loading?, nil:
+			return "You haven't added this \(kind). Its Dev builds show there once you do."
+		}
+	}
+}
+
+/// An app's Dev build in a Dev source being added: its name, and the
+/// build, such as "Dev · 0.0.1 (133)".
+private struct DevAppRow: View {
+	let app: SourceApp
+
+	var body: some View {
+		HStack(spacing: 12) {
+			SourceIcon(url: app.iconURL, tint: app.tintColor, size: 40)
+			VStack(alignment: .leading, spacing: 1) {
+				Text(app.name)
+				if let build = app.versions.first {
+					Text(Self.describe(build))
+						.font(.subheadline)
+						.foregroundStyle(.secondary)
+				}
+			}
+		}
+		.accessibilityElement(children: .combine)
+	}
+
+	private static func describe(_ build: AppVersion) -> String {
+		let number = build.buildVersion.map { "\(build.version) (\($0))" } ?? build.version
+		return build.displayVersion == build.version ? number : "\(build.displayVersion) · \(number)"
+	}
+}
+
 /// A few of a source's apps, featured ones first, then how many more there
 /// are (#83).
 private struct IncludedApps: View {
@@ -354,6 +600,7 @@ struct AddSourceButton: View {
 	}
 
 	private var title: String {
+		if model.draft?.preview?.isDevSource == true { return "Add Dev Source" }
 		guard let app = model.draft?.linkedApp else { return "Add Source" }
 		switch model.draft?.link {
 		case .install?: return "Add Source and Install \(app.name)"
