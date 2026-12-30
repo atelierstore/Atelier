@@ -15,13 +15,23 @@ struct AppleIDSignInView: View {
 	@State private var setup = RouteASetup.shared
 	/// Set Up Now was tapped: the setup shows in the sheet, until it's done.
 	@State private var settingUp = false
+	/// Continue on the From BariStore page was tapped (#82): the sign-in
+	/// follows it.
+	@State private var signingIn = false
 
 	var body: some View {
 		NavigationStack {
-			page
+			root
 				.navigationBarTitleDisplayMode(.inline)
 				.navigationDestination(isPresented: $settingUp) {
 					InstallSetupView()
+				}
+				.navigationDestination(isPresented: $signingIn) {
+					page
+						.navigationBarTitleDisplayMode(.inline)
+						// Back to the password only from the fields: not while
+						// it runs, nor from its choices or You're Signed In.
+						.navigationBarBackButtonHidden(!isForm)
 				}
 		}
 		.interactiveDismissDisabled(isBusy)
@@ -41,6 +51,23 @@ struct AppleIDSignInView: View {
 	private var formError: String? {
 		if case .form(let error) = signIn.stage { return error }
 		return nil
+	}
+
+	/// The sheet's first page: From BariStore while its certificate waits
+	/// for its password (#82), the sign-in's otherwise.
+	@ViewBuilder
+	private var root: some View {
+		if let sent = signIn.sent {
+			SentCertificatePage(signIn: signIn, sent: sent) { signingIn = true }
+		} else {
+			page
+		}
+	}
+
+	/// The fields, with nothing running.
+	private var isForm: Bool {
+		if case .form = signIn.stage { return true }
+		return false
 	}
 
 	/// Running, or waiting on a choice that only Cancel or the choice ends.
@@ -91,7 +118,7 @@ struct AppleIDSignInSheet: ViewModifier {
 }
 
 /// What the sheet's pages put at their top: a tile, a title and a line.
-private struct SheetHeading: View {
+struct SheetHeading: View {
 	let title: String
 	let text: String
 	let tile: AnyView
@@ -146,6 +173,13 @@ private struct SignInForm: View {
 						text: "Atelier signs in again, has Apple make a new certificate, then signs your apps again with it. They keep their data.",
 						tile: AnyView(AppleIDTile(size: 60))
 					)
+				} else if let sender = signIn.certificateSender {
+					// With the certificate BariStore sent (#82).
+					SheetHeading(
+						title: "Sign In with Apple ID",
+						text: "Use the Apple ID you signed in to \(sender) with. Atelier uses \(sender)’s certificate with it, then makes the profiles your apps need.",
+						tile: AnyView(AppleIDTile(size: 60))
+					)
 				} else {
 					SheetHeading(
 						title: "Sign In with Apple ID",
@@ -177,8 +211,12 @@ private struct SignInForm: View {
 		}
 		.navigationTitle(signIn.signsInAgain ? "Sign In Again" : signIn.renewing == nil ? "Sign In" : "New Certificate")
 		.toolbar {
-			ToolbarItem(placement: .cancellationAction) {
-				Button("Cancel", systemImage: "xmark") { certificates.endSignIn() }
+			// After From BariStore, Back leads there, and its ✕ closes the
+			// sheet (#82).
+			if signIn.sent == nil {
+				ToolbarItem(placement: .cancellationAction) {
+					Button("Cancel", systemImage: "xmark") { certificates.endSignIn() }
+				}
 			}
 			ToolbarItem(placement: .confirmationAction) {
 				Button("Sign In") { signIn.signIn() }
@@ -706,38 +744,54 @@ private struct SignedInPage: View {
 
 extension SignedInPage {
 	/// Where the certificate came from (#152): Apple made it now, an earlier
-	/// sign-in did, or the installer.
+	/// sign-in did, the installer, or BariStore, which sent it (#82).
 	fileprivate func certificateRow(until: String) -> Made {
 		switch done.source {
 		case .made: Made(title: "Certificate", value: "Made", detail: "On this \(ThisDevice.name), valid until \(until)")
 		case .found: Made(title: "Certificate", value: "Found", detail: "Made at an earlier sign-in, valid until \(until)")
-		case .installer: Made(title: "Certificate", value: "From the installer", detail: "The one it installed \(SelfUpdate.shared.name) with, valid until \(until)")
+		case .installer(let sender?): Made(title: "Certificate", value: "From \(sender)", detail: "The one \(sender) installed \(SelfUpdate.shared.name) with, valid until \(until)")
+		case .installer(nil): Made(title: "Certificate", value: "From the installer", detail: "The one it installed \(SelfUpdate.shared.name) with, valid until \(until)")
 		}
 	}
 }
 
-/// One of the things the sign-in made: a tick, what, and how.
-private struct Made: View {
+/// One of the things the sign-in made: a tick, what, and how. Or, on the
+/// From BariStore page, what BariStore sent and how it went (#82), with
+/// its own symbol.
+struct Made: View {
 	let title: String
 	let value: String
 	let detail: String
+	var symbol = "checkmark.circle.fill"
+	var tint = Color.green
+	@Environment(\.dynamicTypeSize) private var typeSize
 
 	var body: some View {
 		HStack(alignment: .firstTextBaseline, spacing: 10) {
-			Image(systemName: "checkmark.circle.fill")
-				.foregroundStyle(.white, .green)
+			Image(systemName: symbol)
+				.foregroundStyle(.white, tint)
+				.accessibilityHidden(true)
 			VStack(alignment: .leading, spacing: 2) {
-				HStack {
+				// The value under the title at the largest text sizes,
+				// where side by side they'd crowd each other.
+				if typeSize.isAccessibilitySize {
 					Text(title)
-					Spacer()
 					Text(value)
 						.foregroundStyle(.secondary)
+				} else {
+					HStack {
+						Text(title)
+						Spacer()
+						Text(value)
+							.foregroundStyle(.secondary)
+					}
 				}
 				Text(detail)
 					.font(.footnote)
 					.foregroundStyle(.secondary)
 			}
 		}
+		.accessibilityElement(children: .combine)
 	}
 }
 

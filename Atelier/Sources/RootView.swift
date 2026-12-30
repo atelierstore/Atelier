@@ -142,6 +142,10 @@ struct RootView: View {
 			// just updated (#24).
 			if phase == .background { SelfUpdate.shared.forgetRelaunch() }
 			guard phase == .active else { return }
+			// What BariStore's Atelier module sent: the pairing, and the
+			// certificate, which brings up the Sign In sheet for its
+			// password (#82).
+			certificates.pickUpSentFiles()
 			// The certificate the iPhone-only installer left with its key,
 			// for its Apple ID's sign-in, out of the folder it wrote to; then
 			// that sign-in, which Atelier makes by itself once (#152).

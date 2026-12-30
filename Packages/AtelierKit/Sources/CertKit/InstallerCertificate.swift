@@ -39,6 +39,10 @@ public struct InstallerCertificate: Equatable, Sendable {
 	/// The sign-in the installer made it with, until Atelier has signed in
 	/// with it once.
 	public var signIn: SignIn?
+	/// The tool that sent it when it isn't the iPhone-only installer, as
+	/// Atelier names it: "BariStore", from its .p12 (#82). Kept as
+	/// `sender`.
+	public var sender: String?
 
 	/// What Atelier signs in with by itself when it first opens, as the same
 	/// machine to Apple as the installer was, so Apple doesn't ask for a
@@ -84,13 +88,14 @@ public struct InstallerCertificate: Equatable, Sendable {
 	/// `SideloadHandOff`'s `Version` (#182).
 	public static let sideloadVersion = 2
 
-	public init(teamID: String, privateKey: Data, machineName: String? = nil, serialNumber: String? = nil, certificate: SigningCertificate? = nil, signIn: SignIn? = nil) {
+	public init(teamID: String, privateKey: Data, machineName: String? = nil, serialNumber: String? = nil, certificate: SigningCertificate? = nil, signIn: SignIn? = nil, sender: String? = nil) {
 		self.teamID = teamID
 		self.privateKey = privateKey
 		self.machineName = machineName
 		self.serialNumber = serialNumber
 		self.certificate = certificate
 		self.signIn = signIn
+		self.sender = sender
 	}
 
 	/// Reads the property list the installer writes, or the one Atelier
@@ -126,8 +131,20 @@ public struct InstallerCertificate: Equatable, Sendable {
 			machineName: dictionary["machineName"] as? String,
 			serialNumber: dictionary["serialNumber"] as? String,
 			certificate: (dictionary["certificate"] as? Data).flatMap { try? SigningCertificate(der: $0) },
-			signIn: signIn
+			signIn: signIn,
+			sender: Self.text(dictionary[Self.senderKey])
 		)
+	}
+
+	/// The property list Atelier keeps, without the sign-in, which only the
+	/// installer hands over: for a certificate another tool sent (#82).
+	public func plist() throws -> Data {
+		var dictionary: [String: Any] = ["teamID": teamID, "privateKey": privateKey]
+		dictionary["machineName"] = machineName
+		dictionary["serialNumber"] = serialNumber
+		dictionary["certificate"] = certificate?.der
+		dictionary[Self.senderKey] = sender
+		return try PropertyListSerialization.data(fromPropertyList: dictionary, format: .xml, options: 0)
 	}
 
 	/// Where the installer leaves it: Installer/certificate.plist in the
@@ -141,6 +158,8 @@ public struct InstallerCertificate: Equatable, Sendable {
 	// MARK: The property list
 
 	static let passwordKey = "password"
+	/// Atelier's own, for a certificate another tool sent (#82).
+	static let senderKey = "sender"
 	/// Apple's token in version 2, which the Keychain keeps in place of the
 	/// file.
 	static let tokenKeys = ["adsid", "token", "tokenDuration", "tokenExpiry", "tokenReceived", "clientInfo", "userAgent"]

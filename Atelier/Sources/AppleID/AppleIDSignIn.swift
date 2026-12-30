@@ -74,6 +74,18 @@ final class AppleIDSignIn {
 	var email = ""
 	var password = ""
 	private(set) var stage = Stage.form(error: nil)
+	/// The certificate BariStore sent, waiting for its password as the
+	/// sheet opened (#82): its From BariStore page comes first.
+	let sent: SentCertificate?
+	/// Its password, as typed on that page.
+	var sentPassword = "" {
+		didSet { if sentPassword != oldValue { sentError = nil } }
+	}
+	/// Why the password didn't open it.
+	private(set) var sentError: String?
+	/// The password opened it: the page says it's ready, and the sign-in
+	/// with its Apple ID uses it.
+	private(set) var sentOpened = false
 	/// Whether Apple refused the token this sheet signs in with first, or
 	/// it ended: the password then signs in (#182).
 	private var tokenRefused = false
@@ -109,6 +121,7 @@ final class AppleIDSignIn {
 		revealed = true
 		renewing = nil
 		signsInAgain = false
+		sent = certificates.sentCertificate
 	}
 
 	/// New Certificate for `account` (12 Nov 2026), filled in with its kept
@@ -119,6 +132,7 @@ final class AppleIDSignIn {
 		revealed = true
 		renewing = account
 		signsInAgain = false
+		sent = nil
 		email = account.email
 		self.password = password
 	}
@@ -131,6 +145,7 @@ final class AppleIDSignIn {
 		revealed = true
 		renewing = account
 		signsInAgain = true
+		sent = nil
 		email = account.email
 	}
 
@@ -144,6 +159,7 @@ final class AppleIDSignIn {
 		revealed = false
 		renewing = nil
 		signsInAgain = false
+		sent = nil
 	}
 
 	/// Whether the sheet shows: not while Atelier signs in by itself and
@@ -176,6 +192,39 @@ final class AppleIDSignIn {
 
 	var isWorking: Bool {
 		if case .working = stage { return true }
+		return false
+	}
+
+	/// The tool whose certificate this sign-in uses when it's with that
+	/// tool's Apple ID (#82): BariStore, which sent it. Nil when none is
+	/// waiting, or for New Certificate and Sign In Again.
+	var certificateSender: String? {
+		guard renewing == nil else { return nil }
+		return sent?.sender ?? certificates.installerCertificate?.sender
+	}
+
+	/// Whether Continue can be tapped on the From BariStore page.
+	var canOpenSent: Bool {
+		sentOpened || !sentPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+	}
+
+	/// Opens the certificate BariStore sent with the password typed.
+	/// Returns whether it's open, saying why under the field when not.
+	func openSent() -> Bool {
+		guard !sentOpened else { return true }
+		guard let sent, canOpenSent else { return false }
+		do {
+			try certificates.openSentCertificate(password: sentPassword)
+			sentOpened = true
+			sentError = nil
+			return true
+		} catch SentCertificate.Problem.wrongPassword {
+			note("\(sent.sender)'s certificate: a wrong password")
+			sentError = "That isn’t the certificate’s password. Check what \(sent.sender) shows, or send the certificate again for a new one."
+		} catch {
+			note("\(sent.sender)'s certificate: couldn't open it: \(error)")
+			sentError = "Atelier can’t read the certificate \(sent.sender) sent. Send it again from \(sent.sender)."
+		}
 		return false
 	}
 
@@ -322,7 +371,8 @@ final class AppleIDSignIn {
 		switch source {
 		case .made: note("certificate: Apple made one\(serial)\(until)")
 		case .found: note("certificate: found the one made before for \(machine), its key being here\(serial)\(until)")
-		case .installer: note("certificate: the installer's, made for \(machine), its key handed over\(serial)\(until)")
+		case .installer(let sender?): note("certificate: \(sender)'s, made for \(machine), its key sent\(serial)\(until)")
+		case .installer(nil): note("certificate: the installer's, made for \(machine), its key handed over\(serial)\(until)")
 		}
 		try checkCancelled()
 
@@ -353,6 +403,12 @@ final class AppleIDSignIn {
 		}
 		// Not the other one's name, which may be an Apple ID.
 		note("kept, \(inUse ? "in use" : "another certificate staying in use")")
+		// A certificate BariStore sent waits for its password only until
+		// an Apple ID signs in (#82).
+		if certificates.sentCertificate != nil {
+			certificates.forgetSentCertificate()
+			note("certificate: forgot the one BariStore sent, never opened")
+		}
 		if let token = signedIn.token { note("token: kept, \(AppleIDLog.describe(token))") }
 		// The installs right after use this sign-in, and its page shows
 		// what it allows a moment later, asked with it (#49).
@@ -467,8 +523,9 @@ final class AppleIDSignIn {
 		/// Apple lists it, and its key is here from an earlier sign-in.
 		case found
 		/// The one the iPhone-only installer made with this Apple ID to
-		/// install Atelier, which handed its key over (#152).
-		case installer
+		/// install Atelier, which handed its key over (#152), or the one
+		/// another tool sent, named: BariStore's (#82).
+		case installer(sentBy: String?)
 	}
 
 	/// This iPhone's development certificate: one Apple lists whose key is
@@ -500,7 +557,7 @@ final class AppleIDSignIn {
 			switch try await adoptCertificate(key: installer.privateKey, with: session, keys: keys, p12Password: p12Password) {
 			case .found(let adopted):
 				certificates.forgetInstallerCertificate()
-				return (adopted, .installer)
+				return (adopted, .installer(sentBy: installer.sender))
 			case .notListed(let listed):
 				note("certificate: Apple no longer lists the installer's, \(listed) listed")
 				certificates.forgetInstallerCertificate()
