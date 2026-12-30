@@ -146,6 +146,33 @@ final class UpdateCheckTests: XCTestCase {
 		XCTAssertNil(UpdateCheck.installedEntry(installed, in: self.app(version("0.6.3-beta"))), "an AltStore source's own version")
 	}
 
+	/// Main's newest build, listed as Dev with the last release's version
+	/// (#84), is another build of it: not the installed one, whichever of
+	/// the two is newer.
+	func testAnotherBuildOfTheSameVersionIsNotTheInstalledOne() {
+		var dev = version("0.8.1", build: "1232")
+		dev.marketingVersion = "Dev"
+		dev.isPrerelease = true
+		let release = version("0.8.1", build: "1195")
+		let app = app(dev, release)
+		let newer = InstalledRelease(version: "0.8.1", buildVersion: "1235", installedAt: installedAt)
+		XCTAssertNil(UpdateCheck.installedEntry(newer, in: app))
+		XCTAssertNil(UpdateCheck.update(for: newer, in: app))
+		XCTAssertEqual(UpdateCheck.olderVersions(than: newer, in: app).map(\.buildVersion), ["1232", "1195"])
+
+		let older = InstalledRelease(version: "0.8.1", buildVersion: "1228", installedAt: installedAt)
+		XCTAssertNil(UpdateCheck.installedEntry(older, in: app))
+		XCTAssertEqual(UpdateCheck.update(for: older, in: app), dev)
+
+		let released = InstalledRelease(version: "0.8.1", buildVersion: "1195", installedAt: installedAt)
+		XCTAssertEqual(UpdateCheck.installedEntry(released, in: app), release)
+
+		// A listing without a build number can still be it, and so can any
+		// listing of the version for an install recorded without one.
+		XCTAssertEqual(UpdateCheck.installedEntry(newer, in: self.app(dev, version("0.8.1"))), version("0.8.1"))
+		XCTAssertEqual(UpdateCheck.installedEntry(InstalledRelease(version: "0.8.1", installedAt: installedAt), in: app), dev)
+	}
+
 	func testTags() {
 		XCTAssertTrue(UpdateCheck.isTag("0.6.3-beta", of: "0.6.3"))
 		XCTAssertTrue(UpdateCheck.isTag("2.0b3", of: "2.0"))

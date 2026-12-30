@@ -170,9 +170,13 @@ public enum UpdateCheck {
 	/// Atelier didn't read lists its tag as its version (#104), so an
 	/// installed 0.6.3 is its 0.6.3-beta.
 	public static func installedEntry(_ installed: InstalledRelease, in app: SourceApp) -> AppVersion? {
-		let sameVersion = app.versions.filter { $0.version == installed.version }
-		if let build = installed.buildVersion, let exact = sameVersion.first(where: { $0.buildVersion == build }) {
-			return exact
+		var sameVersion = app.versions.filter { $0.version == installed.version }
+		if let build = installed.buildVersion {
+			if let exact = sameVersion.first(where: { $0.buildVersion == build }) { return exact }
+			// Another build of the same version is another build, as main's
+			// newest build listed as Dev is (#84): newer or older, it isn't
+			// the installed one.
+			sameVersion.removeAll { $0.buildVersion != nil }
 		}
 		return sameVersion.first ?? app.versions.first { version in
 			version.isPrerelease && version.buildVersion == nil && isTag(version.version, of: installed.version)
