@@ -151,6 +151,12 @@ public final class SourceLibrary {
 		return entry
 	}
 
+	/// Settings › Developer › Dev Sources: off, no Dev source is read, and
+	/// a Dev file added as a source before Dev sources stays one.
+	public var devSourcesOn: Bool {
+		devBuilds.devSourcesOn(having: devSources)
+	}
+
 	/// The Dev sources the user added, in that order.
 	public func devSourceEntries() -> [DevSourceStore.Entry] {
 		devSources.entries()
@@ -206,11 +212,12 @@ public final class SourceLibrary {
 		}
 		// The user may have removed the source while it downloaded.
 		guard let current = try? source(at: url) else { return }
+		let mayBecomeDevSource = current.addedAt != .distantPast && devSourcesOn
 		switch result {
-		case .success(.fetched(let fetched)) where fetched.parsed.source.isDevSource && current.addedAt != .distantPast:
+		case .success(.fetched(let fetched)) where fetched.parsed.source.isDevSource && mayBecomeDevSource:
 			becomeDevSource(current, data: fetched.data, source: fetched.parsed.source)
 			return
-		case .success(.notModified) where current.addedAt != .distantPast:
+		case .success(.notModified) where mayBecomeDevSource:
 			// Parsed only when it may be one: a large source isn't parsed on
 			// the main thread at every refresh.
 			if let json = current.json, json.range(of: Data("atelierDevFor".utf8)) != nil, let source = try? current.parsed(), source.isDevSource {
@@ -233,10 +240,10 @@ public final class SourceLibrary {
 	}
 
 	/// Refreshes every source, downloading them in parallel, after the Dev
-	/// sources, so the catalog built as each source refreshes has their
-	/// builds.
+	/// sources while they're on, so the catalog built as each source
+	/// refreshes has their builds.
 	public func refreshAll() async {
-		await refreshDevSources()
+		if devSourcesOn { await refreshDevSources() }
 		guard let records = try? sources() else { return }
 		let refreshes = records.map { record in Task { await refresh(record) } }
 		for refresh in refreshes { await refresh.value }
@@ -302,7 +309,8 @@ public final class SourceLibrary {
 	}
 
 	/// A Dev builds file added as a source before Dev sources, whose apps
-	/// now name the sources they're Dev builds for: it becomes a Dev source,
+	/// now name the sources they're Dev builds for: with Dev sources on, it
+	/// becomes a Dev source,
 	/// with Include Dev Builds on for the sources it names that the user
 	/// has, as adding it now would.
 	private func becomeDevSource(_ record: SourceRecord, data: Data, source: Source) {

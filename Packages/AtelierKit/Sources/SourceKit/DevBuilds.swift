@@ -26,6 +26,25 @@ public struct DevBuildPreferences: @unchecked Sendable {
 			defaults.removeObject(forKey: key(url))
 		}
 	}
+
+	private static let switchKey = "devSources.on"
+
+	/// Settings › Developer › Dev Sources (30 Dec 2026). Off, no Dev source
+	/// is read and no Dev builds are listed; the Dev sources and each
+	/// source's Include Dev Builds are kept for when it's back on. It starts
+	/// off, except for someone who had already added a Dev source, whose
+	/// builds go on as they were. That first answer is kept, so removing
+	/// the last Dev source leaves it on.
+	public func devSourcesOn(having store: DevSourceStore) -> Bool {
+		if let on = defaults.object(forKey: Self.switchKey) as? Bool { return on }
+		let on = !store.entries().isEmpty
+		defaults.set(on, forKey: Self.switchKey)
+		return on
+	}
+
+	public func setDevSourcesOn(_ on: Bool) {
+		defaults.set(on, forKey: Self.switchKey)
+	}
 }
 
 extension AppVersion {

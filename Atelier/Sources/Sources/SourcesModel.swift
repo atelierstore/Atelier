@@ -12,10 +12,11 @@ import SourceKit
 final class SourcesModel {
 	/// A source being added, shown in the add sheet.
 	struct Draft {
-		/// The add sheet's tabs.
+		/// The add sheet's tabs: Dev only while Dev sources are on.
 		enum Tab {
 			case altStore
 			case gitHub
+			case dev
 		}
 
 		enum Phase {
@@ -27,7 +28,8 @@ final class SourcesModel {
 		}
 
 		var tab = Tab.altStore
-		/// The AltStore Source tab's field.
+		/// The AltStore and Dev tabs' field, which they share, so a source
+		/// loaded on the wrong one moves to the other as it is.
 		var input = ""
 		/// The GitHub tab's field: a search, or the repo being added.
 		var search = ""
@@ -56,7 +58,8 @@ final class SourcesModel {
 		}
 
 		/// The source shown on `tab`: a GitHub repo shows on the GitHub tab,
-		/// any other source on the AltStore Source tab.
+		/// any other source on the AltStore and Dev tabs, each saying when
+		/// it's the other's.
 		func preview(on tab: Tab) -> SourceLibrary.Preview? {
 			guard let preview, (preview.gitHubRepo != nil) == (tab == .gitHub) else { return nil }
 			return preview
@@ -176,10 +179,31 @@ final class SourcesModel {
 		return names.count == 1 ? "From \(names[0])" : "From \(names.count) Dev sources"
 	}
 
-	/// The Dev sources the user added, in that order.
+	/// The Dev sources the user added, in that order; none shown while Dev
+	/// sources are off.
 	var devSources: [DevSourceStore.Entry] {
 		_ = devBuildChanges
-		return library.devSourceEntries()
+		return DevBuilds.isOn ? library.devSourceEntries() : []
+	}
+
+	/// Settings › Developer › Dev Sources, for views to show and follow.
+	var devSourcesOn: Bool {
+		_ = devBuildChanges
+		return DevBuilds.isOn
+	}
+
+	/// Turns Dev sources on or off. Off, their builds go from the catalog;
+	/// on, they're read again, as no refresh read them while off.
+	func setDevSourcesOn(_ on: Bool) {
+		DevBuilds.preferences.setDevSourcesOn(on)
+		devBuildChanges += 1
+		devSourceChanges += 1
+		guard on else { return }
+		Task {
+			await library.refreshDevSources()
+			devBuildChanges += 1
+			devSourceChanges += 1
+		}
 	}
 
 	/// What a Dev source has builds for, under its name: "For OctoSwitch",
@@ -234,17 +258,19 @@ final class SourcesModel {
 		url.map { signInNeeded.contains($0) } ?? false
 	}
 
-	/// Opens the add sheet; from Manage Sources' GitHub section, on its tab.
-	func beginAdd(gitHub: Bool = false) {
-		if draft == nil { draft = Draft(tab: gitHub ? .gitHub : .altStore) }
+	/// Opens the add sheet; from a section of Manage Sources, on its tab.
+	func beginAdd(_ tab: Draft.Tab = .altStore) {
+		if draft == nil { draft = Draft(tab: tab == .dev && !DevBuilds.isOn ? .altStore : tab) }
 	}
 
 	/// Opens the add sheet, if it isn't open, for a source's address, an
 	/// `atelier://` or `altstore://` link, a scanned code or a GitHub repo,
 	/// and downloads the source straight away: a GitHub repo on the GitHub
-	/// tab, any other source on the AltStore Source tab (#83). Nothing is
-	/// added until the user taps Add Source. `purpose` is what a link that
-	/// opened it is for (#93).
+	/// tab, any other source on the AltStore Source tab, or the Dev tab when
+	/// it's pasted or scanned there (#83). Nothing is added until the user
+	/// taps Add Source. `purpose` is what a link that opened it is for
+	/// (#93); a link to a Dev source opens on the Dev tab once it loads,
+	/// while Dev sources are on.
 	func add(link: String, for purpose: LinkPurpose? = nil) {
 		let text = link.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !text.isEmpty else { return }
@@ -253,7 +279,7 @@ final class SourcesModel {
 			draft.tab = .gitHub
 			draft.search = repo.description
 		} else {
-			draft.tab = .altStore
+			if draft.tab != .dev || purpose != nil { draft.tab = .altStore }
 			draft.input = text
 		}
 		draft.link = purpose
@@ -275,7 +301,7 @@ final class SourcesModel {
 		guard var draft else { return }
 		let text: String
 		switch draft.tab {
-		case .altStore:
+		case .altStore, .dev:
 			text = draft.input
 			if Self.gitHubRepo(in: text) != nil { draft.input = "" }
 		case .gitHub:
@@ -298,7 +324,7 @@ final class SourcesModel {
 		draft?.tab = tab
 	}
 
-	/// The AltStore Source tab's field changed: the source loaded from it
+	/// The AltStore and Dev tabs' field changed: the source loaded from it
 	/// goes until the new address loads (#83).
 	func setInput(_ text: String) {
 		guard draft?.input != text else { return }
@@ -345,6 +371,9 @@ final class SourcesModel {
 				draft?.namedSources = [:]
 				draft?.phase = .confirming(preview)
 				if preview.isDevSource { loadNamedSources(of: preview) }
+				// A link names a Dev source as it does a source; the Dev tab
+				// is where it's added.
+				if preview.isDevSource, draft?.link != nil, DevBuilds.isOn { draft?.tab = .dev }
 			} catch {
 				guard !Task.isCancelled, draft != nil else { return }
 				draft?.phase = .editing

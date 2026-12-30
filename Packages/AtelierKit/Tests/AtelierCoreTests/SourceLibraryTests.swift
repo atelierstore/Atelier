@@ -285,6 +285,39 @@ final class SourceLibraryTests: XCTestCase {
 	/// Read again whole. Without a connection its builds stay; a file it
 	/// may no longer read takes them away, and the switch with them, until
 	/// it can again.
+	/// Settings › Developer › Dev Sources starts off, unless there's a Dev
+	/// source already, and keeps its first answer.
+	func testDevSourcesStartOffUnlessThereIsOne() async throws {
+		XCTAssertFalse(library.devSourcesOn)
+		_ = try await added()
+		server.respond(200, devFile())
+		try library.addDevSource(try await library.preview("example.com/dev.json"), including: [url])
+		XCTAssertFalse(library.devSourcesOn, "the first answer is kept")
+
+		let defaults = try XCTUnwrap(UserDefaults(suiteName: "SourceLibraryTests.\(UUID().uuidString)"))
+		XCTAssertTrue(DevBuildPreferences(defaults: defaults).devSourcesOn(having: devSources), "someone who has one")
+		library.removeDevSource(at: devURL)
+		XCTAssertTrue(DevBuildPreferences(defaults: defaults).devSourcesOn(having: devSources), "still on without it")
+	}
+
+	/// Off, a refresh doesn't read the Dev sources, whose builds stay as
+	/// they were for when it's back on.
+	func testRefreshingAllLeavesDevSourcesAloneWhileOff() async throws {
+		_ = try await added()
+		server.respond(200, devFile())
+		try library.addDevSource(try await library.preview("example.com/dev.json"), including: [url])
+
+		// Every request gets this file, the source's too, so only the Dev
+		// source's entry is looked at.
+		server.respond(200, devFile(name: "Renamed Dev", build: "3"))
+		await library.refreshAll()
+		XCTAssertEqual(devSources.entry(for: devURL)?.name, "Example Dev")
+
+		devBuilds.setDevSourcesOn(true)
+		await library.refreshAll()
+		XCTAssertEqual(devSources.entry(for: devURL)?.name, "Renamed Dev")
+	}
+
 	func testRefreshingADevSource() async throws {
 		_ = try await added()
 		server.respond(200, devFile())
@@ -320,6 +353,11 @@ final class SourceLibraryTests: XCTestCase {
 		let old = try library.add(try await library.preview("example.com/dev.json"))
 
 		server.respond(200, devFile())
+		await library.refresh(old)
+		XCTAssertEqual(try library.sources().map(\.url), [url, devURL], "not while Dev sources are off")
+		XCTAssertTrue(library.devSourceEntries().isEmpty)
+
+		devBuilds.setDevSourcesOn(true)
 		await library.refresh(old)
 		XCTAssertEqual(try library.sources().map(\.url), [url])
 		XCTAssertEqual(library.devSourceEntries().map(\.url), [devURL])

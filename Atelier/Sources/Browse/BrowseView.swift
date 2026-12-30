@@ -416,7 +416,7 @@ struct ManageSourcesView: View {
 			}
 			if search.isEmpty || !gitHub.isEmpty {
 				section("GitHub Repos", gitHub, showsAccounts: showsAccounts, empty: search.isEmpty ? "Repos whose releases have .ipa files." : nil) {
-					model.beginAdd(gitHub: true)
+					model.beginAdd(.gitHub)
 				}
 			}
 			// Under the repos, with no header of its own (the mockup of
@@ -532,7 +532,7 @@ struct ManageSourcesView: View {
 					.font(.title3.bold())
 					.foregroundStyle(.primary)
 				Spacer()
-				Button("Add", systemImage: "plus") { model.beginAdd() }
+				Button("Add", systemImage: "plus") { model.beginAdd(.dev) }
 					.labelStyle(.iconOnly)
 					.font(.title3)
 			}
