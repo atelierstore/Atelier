@@ -292,14 +292,21 @@ final class HomeScreenSpots: HomeScreenKeeping {
 		{ line in events(.log("home screen: \(line)")) }
 	}
 
-	/// Forgets what the test build kept (9 Nov 2026): Home Screen
-	/// Test's switch, log and layouts, and build 591's answer to the
-	/// question, asked again in new words. The gaps marked there stay.
+	/// Forgets what the test builds kept: Home Screen Test's switch, log
+	/// and layouts, and build 591's answer to the question, asked again in
+	/// new words (9 Nov 2026); the gaps marked there stay. And the backup
+	/// read test's results and its kept backup index, Application
+	/// Support/Backup Index (build 619, 11 Nov 2026): a backup's
+	/// Manifest.db and the list of the files it dropped, 0.59 GB on the test
+	/// iPhone, which nothing has read since.
 	static func forgetTestBuild() {
 		UserDefaults.standard.removeObject(forKey: "testHomeScreenSpots")
 		UserDefaults.standard.removeObject(forKey: "homeScreenGapsAnswered")
-		let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-			.appending(path: "HomeScreenTest", directoryHint: .isDirectory)
-		try? FileManager.default.removeItem(at: folder)
+		UserDefaults.standard.removeObject(forKey: "homeScreenBackupTest")
+		UserDefaults.standard.removeObject(forKey: "homeScreenBackupOnceTest")
+		let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+		for name in ["HomeScreenTest", "Backup Index"] {
+			try? FileManager.default.removeItem(at: support.appending(path: name, directoryHint: .isDirectory))
+		}
 	}
 }
