@@ -1203,10 +1203,10 @@ struct UpdateSummary: View {
 	}
 
 	/// What's New, after "New build of the same version." for a build-only
-	/// update.
+	/// update, unless it's named with a word, such as Dev, which says so.
 	private var notes: String? {
 		let whatsNew = update.localizedDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
-		let sameVersion = update.version == item.install.version ? "New build of the same version." : nil
+		let sameVersion = update.version == item.install.version && !update.isNamedWithWord ? "New build of the same version." : nil
 		let parts = [sameVersion, whatsNew].compactMap { $0 }.filter { !$0.isEmpty }
 		return parts.isEmpty ? nil : parts.joined(separator: " ")
 	}

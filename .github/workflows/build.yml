@@ -60,6 +60,11 @@ on:
       build:
         description: The app's build number (CFBundleVersion).
         value: ${{ jobs.build.outputs.build }}
+      kept:
+        description: >-
+          Whether the unsigned IPA was kept as the artifact
+          Atelier-unsigned.ipa, as it is when only signing failed.
+        value: ${{ jobs.build.outputs.kept }}
 
 # No permissions of its own: its job has the caller job's, which atelier.yml
 # gives `id-token: write` for sharing the IPAs. A called workflow can't ask
@@ -85,6 +90,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       build: ${{ steps.version.outputs.build }}
+      kept: ${{ steps.keep.outcome == 'success' }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -318,6 +324,7 @@ jobs:
       # secrets has expired: the unsigned IPA is still what Atelier and the
       # certificate page sign. The job still fails.
       - name: Keep the unsigned IPA
+        id: keep
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

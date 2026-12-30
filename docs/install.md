@@ -45,6 +45,22 @@ https://raw.githubusercontent.com/atelierstore/Atelier/source/source.json
 
 Add it in any AltStore-compatible app to see new releases. Atelier lists itself from it once you add it in Browse.
 
+### Dev builds, for Atelier's team
+
+Each build of `main` that changes the app is also published as **Dev**, for Atelier's team only: in the private repo [atelierstore/atelier-dev](https://github.com/atelierstore/atelier-dev), which `source.json` names as `atelierDevSource`. If your GitHub account can read that repo, sign in to GitHub in Atelier (Browse › Sources), then touch and hold Atelier's source and turn on **Include Dev Builds**. Anyone else, and other AltStore apps, only get releases.
+
+Dev hasn't been tried on an iPhone when it's published. It keeps the last release's version with a higher build number, so Atelier offers it as an update, and only while it's newer than every release.
+
+### Dev builds for your own app's team
+
+Any AltStore source can offer its team's builds the same way. Add the address of a second source file, kept in a private GitHub repo, at the top level of your source:
+
+```json
+"atelierDevSource": "https://raw.githubusercontent.com/OWNER/PRIVATE-REPO/main/dev.json"
+```
+
+`dev.json` is a source itself: a `name`, and `apps` with each app's `bundleIdentifier`, `name` and the `versions` your team should get, whose IPAs can be that repo's release assets. Atelier reads it through the user's GitHub account, so only people who can read the repo see **Include Dev Builds** in the source's menu. Atelier adds each app's versions, as betas, to the app with the same bundle ID and name (or the only one with that bundle ID), while they're newer than every version the source lists; an app the source doesn't list yet is added after the others. Name a build with a word, as `"marketingVersion": "Dev"`, or with a number, as `"0.10 Dev 3"`. If the repo belongs to an organization that limits which apps can read its repos, an owner has to approve Atelier first.
+
 ## After installing
 
 - iOS may ask you to trust the developer (Settings › General › VPN & Device Management) or to turn on Developer Mode (Settings › Privacy & Security › Developer Mode), depending on the certificate.
@@ -69,4 +85,6 @@ Each release in the source also gets a news item, "Atelier 0.2.0 is out" with it
 
 The app's screenshots go in `release/screenshots/`, as PNGs shown in the order of their names (`1-browse.png`, `2-sources.png` and so on). Each release publishes them to the `source` branch's `screenshots/` folder, lists them in `source.json` with their sizes, and removes the ones `main` no longer has, so a change to them shows from the next release. Use full-screen iPhone screenshots as the phone takes them, without rounding their corners or adding a frame: AltStore and Atelier round the corners themselves. A screenshot's URL ends in a hash of its file, so apps that keep images, as Atelier does, load a replaced screenshot again.
 
-There's no token to set up: the workflows publish with their own (`GITHUB_TOKEN`), and only *Tag a release* and *Release*'s last job can write to the repo with it. Releases come from the public repo only, so a private copy of it doesn't publish them.
+Dev is published by the *Atelier* workflow's last job on each push to `main`, once the build kept its unsigned IPA, also when only signing failed (`scripts/publish_release.py dev`): it uploads the IPA to the `dev` pre-release of atelierstore/atelier-dev as `Atelier-dev-<build>.ipa`, keeping the one before for an Atelier still downloading it, and writes `dev.json` on that repo's `main` branch, with Atelier as `source.json` lists it and Dev as its only version. Its "What's New" lists the pull requests merged since the last release that change the app (anything outside `docs/`, `release/`, `design/`, `spike/`, `infra/`, `.github/`, `scripts/` and `README.md`), by their titles. A build that changes nothing in the app since Dev's own leaves Dev as it is, and so does a release: Atelier stops showing Dev once a release is as new.
+
+There's no token to set up for releases: the workflows publish with their own (`GITHUB_TOKEN`), and only *Tag a release*, *Release*'s last job and *Atelier*'s Dev job can write to the repo with it. Releases and Dev come from the public repo only, so a private copy of it doesn't publish them. Dev also needs the repository secret `DEV_TOKEN`, a fine-grained token whose resource owner is atelierstore, for the atelier-dev repository only, with Contents read and write; without it, the Dev job does nothing. Whoever should get Dev needs read access to atelier-dev (its settings, Collaborators and teams).

@@ -208,8 +208,20 @@ private struct Parser {
 			isNSFW: bool(json["nsfw"]) ?? false,
 			featuredAppIDs: featured,
 			apps: apps,
-			news: news
+			news: news,
+			devSourceURL: devSourceURL(json["atelierDevSource"])
 		)
+	}
+
+	/// `atelierDevSource`: only an https URL, as the file is read with the
+	/// user's GitHub account.
+	mutating func devSourceURL(_ value: Any?) -> URL? {
+		guard value != nil else { return nil }
+		guard let url = url(value), url.scheme?.lowercased() == "https" else {
+			warn("atelierDevSource", "not an https URL; ignored")
+			return nil
+		}
+		return url
 	}
 
 	// MARK: Apps
