@@ -62,6 +62,27 @@ final class DevBuildsTests: XCTestCase {
 		XCTAssertFalse(try SourceParser.parse(Data(#"{"name": "A", "atelierDevSource": "https://example.com/dev.json", "apps": []}"#.utf8)).source.isDevSource)
 	}
 
+	func testAGitHubRepoCanBeNamedAndGetsItsAppsDevBuilds() throws {
+		let json = #"""
+			{"name": "Alex's Apps Dev", "apps": [
+				{"name": "Unwall", "bundleIdentifier": "gr.alxp.unwall", "atelierDevFor": ["a-papadopoulos/unwall-safari", "https://github.com/a-papadopoulos/unwall-safari/releases"],
+				 "versions": [{"version": "1.1", "buildVersion": "24", "marketingVersion": "Dev", "downloadURL": "https://example.com/u.ipa"}]}
+			]}
+			"""#
+		let devSource = try SourceParser.parse(Data(json.utf8)).source
+		let repo = try XCTUnwrap(GitHubRepo(shorthand: "a-papadopoulos/unwall-safari"))
+		XCTAssertEqual(devSource.devTargets, [repo.sourceURL], "owner/repo and its address name the same repo")
+
+		// As a GitHub repo lists it: the bundle ID read from its IPA, and its
+		// releases' tags as versions.
+		let releases = Source(name: "unwall-safari", apps: [
+			app(version("1.0", build: "20"), name: "Unwall", bundleID: "gr.alxp.unwall"),
+		])
+		let unwall = releases.addingDevBuilds(from: [devSource], for: repo.sourceURL).app(bundleID: "gr.alxp.unwall")
+		XCTAssertEqual(names(unwall), ["Dev", "1.0"])
+		XCTAssertEqual(unwall?.versions.first?.isBeta, true)
+	}
+
 	func testDevGoesFirstAsABetaWhileItsNewerThanEveryRelease() {
 		let devSource = dev(devApp(version("0.8.1", build: "1226", named: "Dev"), for: [atelierURL]))
 		let listed = released.addingDevBuilds(from: [devSource], for: atelierURL)
