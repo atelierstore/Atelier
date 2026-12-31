@@ -242,16 +242,24 @@ final class SourceLibraryTests: XCTestCase {
 
 	private let devURL = URL(string: "https://example.com/dev.json")!
 
-	/// A Dev file with a build of com.example.a for the source at `url`.
-	private func devFile(name: String = "Example Dev", build: String = "2") -> Data {
-		Data(#"""
+	/// A Dev file with a build of com.example.a for the source at `url`,
+	/// and with `alsoFor`, one of com.example.c for the source it names.
+	private func devFile(name: String = "Example Dev", build: String = "2", alsoFor: String? = nil) -> Data {
+		let other = alsoFor.map { #"""
+			,{"name": "com.example.c", "bundleIdentifier": "com.example.c", "atelierDevFor": ["\#($0)"], "versions": [
+				{"version": "1.0", "buildVersion": "1", "marketingVersion": "Dev", "downloadURL": "https://example.com/c-dev.ipa"}
+			]}
+			"""# } ?? ""
+		return Data(#"""
 			{"name": "\#(name)", "apps": [
 				{"name": "com.example.a", "bundleIdentifier": "com.example.a", "atelierDevFor": ["example.com/apps.json"], "versions": [
 					{"version": "1.0", "buildVersion": "\#(build)", "marketingVersion": "Dev", "downloadURL": "https://example.com/a-dev.ipa"}
-				]}
+				]}\#(other)
 			]}
 			"""#.utf8)
 	}
+
+	private let otherURL = URL(string: "https://example.org/more.json")!
 
 	/// Added as a Dev source, it's no source: its file is kept apart, and
 	/// the sources the user kept the switch on for in the sheet list it.
@@ -344,6 +352,54 @@ final class SourceLibraryTests: XCTestCase {
 		await library.refreshDevSources()
 		XCTAssertNil(library.devSourceEntries().first?.refreshError)
 		XCTAssertFalse(devSources.sources(for: url).isEmpty)
+	}
+
+	/// A source the Dev file names after it was added is new, its switch
+	/// off, until the user looks at the Dev source's page; its name, as
+	/// read there, is kept.
+	func testASourceNamedLaterIsNewUntilSeen() async throws {
+		_ = try await added()
+		server.respond(200, devFile())
+		try library.addDevSource(try await library.preview("example.com/dev.json"), including: [url])
+		XCTAssertEqual(library.newDevTargets(of: devURL), [], "seen in the add sheet")
+
+		server.respond(200, devFile(alsoFor: "example.org/more.json"))
+		await library.refreshDevSources()
+		XCTAssertEqual(devSources.source(for: devURL)?.devTargets, [url, otherURL])
+		XCTAssertEqual(library.newDevTargets(of: devURL), [otherURL])
+		XCTAssertFalse(devBuilds.includes(otherURL))
+
+		library.markDevTargetsSeen(of: devURL)
+		XCTAssertEqual(library.newDevTargets(of: devURL), [])
+
+		XCTAssertNil(library.devTargetName(of: otherURL))
+		library.rememberName("More Apps", of: otherURL, namedBy: devURL)
+		await library.refreshDevSources()
+		XCTAssertEqual(library.devTargetName(of: otherURL), "More Apps", "kept through a refresh")
+		XCTAssertEqual(library.newDevTargets(of: devURL), [], "and still seen")
+	}
+
+	/// Names the add sheet read are kept, as what it showed is seen.
+	func testAddingADevSourceKeepsTheNamesItRead() async throws {
+		server.respond(200, devFile(alsoFor: "example.org/more.json"))
+		try library.addDevSource(try await library.preview("example.com/dev.json"), including: [], names: [otherURL: "More Apps"])
+		XCTAssertEqual(library.devTargetName(of: otherURL), "More Apps")
+		XCTAssertEqual(library.newDevTargets(of: devURL), [])
+	}
+
+	/// For a Dev source added before Atelier kept track of what the user
+	/// saw, the sources it names that they don't have are new.
+	func testADevSourceFromBeforeCountsSourcesTheUserLacksAsNew() async throws {
+		_ = try await added()
+		try FileManager.default.createDirectory(at: devSources.directory, withIntermediateDirectories: true)
+		try Data(#"[{"url": "https://example.com/dev.json", "name": "Example Dev", "addedAt": 0, "needsGitHubSignIn": false}]"#.utf8)
+			.write(to: devSources.directory.appending(path: "index.json"))
+		try devSources.store(devFile(alsoFor: "example.org/more.json"), for: devURL)
+		XCTAssertNil(devSources.entry(for: devURL)?.seenTargets)
+		XCTAssertEqual(library.newDevTargets(of: devURL), [otherURL])
+
+		library.markDevTargetsSeen(of: devURL)
+		XCTAssertEqual(library.newDevTargets(of: devURL), [])
 	}
 
 	/// A Dev file added as a source before Dev sources becomes one as soon

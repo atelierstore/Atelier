@@ -448,6 +448,9 @@ struct ManageSourcesView: View {
 		.navigationDestination(isPresented: $showsGitHub) {
 			GitHubAccountsView()
 		}
+		.navigationDestination(for: DevSourceLink.self) { link in
+			DevSourcePage(url: link.url)
+		}
 	}
 
 	/// By its name, subtitle and address, and a repo's owner/repo.
@@ -510,18 +513,20 @@ struct ManageSourcesView: View {
 		}
 	}
 
-	/// The Dev sources, each a row with its touch-and-hold menu, under a
-	/// header with a + as the others have.
+	/// The Dev sources, each a row that opens its page, with its
+	/// touch-and-hold menu, under a header with a + as the others have.
 	private func devSection(_ entries: [DevSourceStore.Entry]) -> some View {
 		Section {
 			ForEach(entries) { entry in
-				DevSourceRow(entry: entry)
-					.contextMenu {
-						Button("Copy URL", systemImage: "doc.on.doc") {
-							UIPasteboard.general.url = entry.url
-						}
-						Button("Remove", systemImage: "trash", role: .destructive) { model.removeDevSource(entry) }
+				NavigationLink(value: DevSourceLink(url: entry.url)) {
+					DevSourceRow(entry: entry)
+				}
+				.contextMenu {
+					Button("Copy URL", systemImage: "doc.on.doc") {
+						UIPasteboard.general.url = entry.url
 					}
+					Button("Remove", systemImage: "trash", role: .destructive) { model.removeDevSource(entry) }
+				}
 			}
 			.onDelete { offsets in
 				for index in offsets { model.removeDevSource(entries[index]) }
@@ -538,7 +543,7 @@ struct ManageSourcesView: View {
 			}
 			.textCase(nil)
 		} footer: {
-			Text("Each one adds Include Dev Builds to the sources it names. Touch and hold to copy its URL or remove it.")
+			Text("Tap one to see what it gives each source. Touch and hold to copy its URL or remove it.")
 				.font(.footnote)
 				.foregroundStyle(.secondary)
 		}

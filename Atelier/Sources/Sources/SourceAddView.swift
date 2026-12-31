@@ -394,6 +394,7 @@ struct SourceToAdd: View {
 /// Add for one they don't, and who decides what they install.
 struct DevSourceToAdd: View {
 	let preview: SourceLibrary.Preview
+	@Environment(SourcesModel.self) private var model
 
 	var body: some View {
 		Section {
@@ -411,7 +412,17 @@ struct DevSourceToAdd: View {
 		}
 
 		ForEach(preview.source.devTargets, id: \.self) { target in
-			NamedSourceSection(preview: preview, target: target)
+			NamedSourceSection(
+				devURL: preview.url,
+				apps: preview.source.devApps(for: target),
+				target: target,
+				named: model.draft?.namedSources[target],
+				includes: Binding(
+					get: { model.draft?.includesDevBuilds.contains(target) ?? false },
+					set: { model.setIncludesDevBuilds($0, forNamed: target) }
+				),
+				add: { model.addNamedSource(target) }
+			)
 		}
 
 		Section {
@@ -426,34 +437,42 @@ struct DevSourceToAdd: View {
 	}
 }
 
-/// A source a Dev source being added names, and the Dev builds it has for
-/// its apps: with Include Dev Builds when the user has the source, Add when
-/// they don't. Atelier takes its own Dev builds from atelier-dev alone.
-private struct NamedSourceSection: View {
-	let preview: SourceLibrary.Preview
+/// A source a Dev source names, and the Dev builds it has for its apps:
+/// with Include Dev Builds when the user has the source, Add when they
+/// don't. In the add sheet, and on an added Dev source's page (31 Dec
+/// 2026), where one it named since the user last looked there is marked
+/// New. Atelier takes its own Dev builds from atelier-dev alone.
+struct NamedSourceSection: View {
+	let devURL: URL
+	let apps: [SourceApp]
 	let target: URL
+	/// While the user doesn't have it: loading, loaded, or why it couldn't.
+	let named: SourcesModel.NamedSource?
+	@Binding var includes: Bool
+	let add: () -> Void
+	/// On a Dev source's page rather than in the add sheet; new there, or
+	/// added from there just now.
+	var onPage = false
+	var isNew = false
+	var addedHere = false
 	@Environment(SourcesModel.self) private var model
 
 	var body: some View {
 		let added = model.addedSource(at: target)
-		let named = model.draft?.namedSources[target]
-		let serves = DevBuilds.serves(preview.url, target)
+		let serves = DevBuilds.serves(devURL, target)
 		let name = model.sourceName(at: target)
 		// A GitHub repo by its owner and name, as the file names it.
 		let repo = GitHubRepo(sourceURL: target)
 		Section {
-			ForEach(preview.source.devApps(for: target)) { app in
+			ForEach(apps) { app in
 				DevAppRow(app: app)
 			}
 			if !serves {
 				EmptyView()
 			} else if added != nil {
-				Toggle("Include Dev Builds", isOn: Binding(
-					get: { model.draft?.includesDevBuilds.contains(target) ?? false },
-					set: { model.setIncludesDevBuilds($0, forNamed: target) }
-				))
+				Toggle("Include Dev Builds", isOn: $includes)
 			} else if case .loaded? = named {
-				Button("Add \(repo?.name ?? name)") { model.addNamedSource(target) }
+				Button("Add \(repo?.name ?? name)", action: add)
 			} else if case .loading? = named {
 				// Where Add comes, so nothing moves once it loads.
 				HStack {
@@ -473,31 +492,62 @@ private struct NamedSourceSection: View {
 					SourceIcon(url: source.source.effectiveIconURL, tint: source.source.effectiveTintColor, size: 18)
 				}
 				Text("For \(repo?.description ?? name)")
+				if isNew {
+					NewBadge(text: "New", label: "named since you last looked")
+				}
 			}
 			// Names as they're spelled, not in capitals.
 			.textCase(nil)
+			.accessibilityElement(children: .combine)
 		} footer: {
-			if let note = note(added: added != nil, named: named, serves: serves, name: name, isRepo: repo != nil) {
+			if let note = note(added: added != nil, name: name, serves: serves, isRepo: repo != nil) {
 				Text(note)
 			}
 		}
 	}
 
-	/// Under the section: why there's no switch, if there's none.
-	private func note(added: Bool, named: SourcesModel.NamedSource?, serves: Bool, name: String, isRepo: Bool) -> String? {
+	/// Under the section: why there's no switch, if there's none, and on a
+	/// Dev source's page, what's new.
+	private func note(added: Bool, name: String, serves: Bool, isRepo: Bool) -> String? {
 		if !serves { return "Atelier only takes its own Dev builds from atelierstore/atelier-dev." }
-		if added { return nil }
+		if addedHere { return "Added just now, with its switch on." }
+		let new = isNew ? "Named since you last looked. " : ""
+		if added {
+			return isNew && !includes ? new + "Its Dev builds show once you turn on Include Dev Builds." : nil
+		}
 		let kind = isRepo ? "repo" : "source"
 		switch named {
 		case .loaded? where isRepo:
-			return "You haven't added this repo. Whoever can publish its releases decides what you install from it."
+			return new + "You haven't added this repo. Whoever can publish its releases decides what you install from it."
 		case .loaded(let source)?:
-			return "You haven't added \(name). Whoever runs \(source.domain) decides what you install from it."
+			// On a Dev source's page, a source kept in a GitHub repo by the
+			// repo owner's account, as the page names the Dev source's.
+			let domain = onPage ? SourceLibrary.domain(of: target) : source.domain
+			return new + "You haven't added \(name). Whoever runs \(domain) decides what you install from it."
 		case .failed(let message)?:
-			return "You haven't added this \(kind), and it couldn't be loaded: \(message)"
+			return new + "You haven't added this \(kind), and it couldn't be loaded: \(message)"
 		case .loading?, nil:
-			return "You haven't added this \(kind). Its Dev builds show there once you do."
+			return new + "You haven't added this \(kind). Its Dev builds show there once you do."
 		}
+	}
+}
+
+/// A blue tag for what's new: "New" on a section, "1 New" on a Dev
+/// source's row, with `label` for VoiceOver, which "New" alone says
+/// little to.
+struct NewBadge: View {
+	let text: String
+	let label: String
+
+	var body: some View {
+		Text(text)
+			.font(.caption2.bold())
+			.monospacedDigit()
+			.foregroundStyle(.white)
+			.padding(.horizontal, 6)
+			.padding(.vertical, 2)
+			.background(.blue, in: Capsule())
+			.accessibilityLabel(label)
 	}
 }
 

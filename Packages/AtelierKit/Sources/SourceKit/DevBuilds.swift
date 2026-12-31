@@ -141,16 +141,31 @@ public struct DevSourceStore: Sendable {
 		public var refreshError: String?
 		/// Whether that's for want of a GitHub account that can read it.
 		public var needsGitHubSignIn: Bool
+		/// The sources its file named when the user last looked at what it
+		/// gives them: in the add sheet, then on its page (31 Dec 2026).
+		/// Any other it names is new. Nil for one added before that.
+		public var seenTargets: [URL]?
+		/// The names of the sources it names that the user doesn't have,
+		/// by their address, as Atelier last read them, so they show by
+		/// their own name rather than their repo's or site's.
+		public var targetNames: [String: String]?
 
 		public var id: URL { url }
 
-		public init(url: URL, name: String, addedAt: Date, lastRefreshedAt: Date? = nil, refreshError: String? = nil, needsGitHubSignIn: Bool = false) {
+		public init(url: URL, name: String, addedAt: Date, lastRefreshedAt: Date? = nil, refreshError: String? = nil, needsGitHubSignIn: Bool = false, seenTargets: [URL]? = nil, targetNames: [String: String]? = nil) {
 			self.url = url
 			self.name = name
 			self.addedAt = addedAt
 			self.lastRefreshedAt = lastRefreshedAt
 			self.refreshError = refreshError
 			self.needsGitHubSignIn = needsGitHubSignIn
+			self.seenTargets = seenTargets
+			self.targetNames = targetNames
+		}
+
+		/// The name Atelier last read for the source at `url` it names.
+		public func name(of url: URL) -> String? {
+			targetNames?[url.absoluteString]
 		}
 	}
 
