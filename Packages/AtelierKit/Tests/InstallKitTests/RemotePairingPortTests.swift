@@ -253,6 +253,34 @@ final class RemotePairingPortTests: XCTestCase {
 		XCTAssertEqual(LoopbackVPN.clashMiAppStore.absoluteString, "https://apps.apple.com/app/id6744321968")
 	}
 
+	func testClashMiConnectsAndReconnectsByItsLinks() {
+		XCTAssertEqual(LoopbackVPN.clashMiConnect.absoluteString, "clashmi://connect")
+		XCTAssertEqual(LoopbackVPN.clashMiReconnect.absoluteString, "clashmi://reconnect")
+	}
+
+	func testTheLoopbackAppIsTheConnectedVPNs() {
+		let wifi = RouteANetwork.Interface(name: "en0", address: "192.168.1.20")
+		let localDevVPN = RouteANetwork.Interface(name: "utun4", address: "10.7.1.1")
+		let clashMi = RouteANetwork.Interface(name: "utun5", address: "172.19.0.1")
+		XCTAssertEqual(LoopbackApp.connected(among: [wifi, localDevVPN], clashMiInstalled: true), .localDevVPN)
+		XCTAssertEqual(LoopbackApp.connected(among: [wifi, clashMi], clashMiInstalled: true), .clashMi)
+		XCTAssertEqual(LoopbackApp.connected(among: [wifi, clashMi], clashMiInstalled: false), .other)
+		XCTAssertNil(LoopbackApp.connected(among: [wifi], clashMiInstalled: true))
+	}
+
+	func testTheOfferedLoopbackAppIsTheLastWhileItsInstalled() {
+		XCTAssertEqual(LoopbackApp.offered(last: .clashMi, localDevVPNInstalled: true, clashMiInstalled: true), .clashMi)
+		XCTAssertEqual(LoopbackApp.offered(last: .localDevVPN, localDevVPNInstalled: true, clashMiInstalled: true), .localDevVPN)
+		XCTAssertEqual(LoopbackApp.offered(last: .other, localDevVPNInstalled: true, clashMiInstalled: true), .other)
+		// Deleted since: what's installed, LocalDevVPN first.
+		XCTAssertEqual(LoopbackApp.offered(last: .clashMi, localDevVPNInstalled: true, clashMiInstalled: false), .localDevVPN)
+		XCTAssertEqual(LoopbackApp.offered(last: .localDevVPN, localDevVPNInstalled: false, clashMiInstalled: true), .clashMi)
+		// None has passed yet.
+		XCTAssertEqual(LoopbackApp.offered(last: nil, localDevVPNInstalled: true, clashMiInstalled: true), .localDevVPN)
+		XCTAssertEqual(LoopbackApp.offered(last: nil, localDevVPNInstalled: false, clashMiInstalled: true), .clashMi)
+		XCTAssertEqual(LoopbackApp.offered(last: nil, localDevVPNInstalled: false, clashMiInstalled: false), .other)
+	}
+
 	func testOnlyAVPNThatIsNotLocalDevVPNIsAnother() {
 		let wifi = RouteANetwork.Interface(name: "en0", address: "192.168.1.20")
 		let localDevVPN = RouteANetwork.Interface(name: "utun4", address: "10.7.1.1")

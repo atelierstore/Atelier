@@ -223,7 +223,22 @@ struct InstallSetupView: View {
 			Text(detail)
 				.font(.subheadline)
 				.foregroundStyle(.secondary)
+				// VoiceOver would read the arrow as a triangle (#92).
+				.accessibilityLabel(detail.replacingOccurrences(of: Self.backToAtelier, with: "Atelier"))
 		}
+	}
+
+	/// The link iOS puts at the top left of an app that another app opened,
+	/// back to Atelier, which Clash Mi doesn't follow by itself (#92).
+	private static let backToAtelier = "\u{25C0}\u{FE0E} Atelier"
+
+	/// What still works while the loopback VPN is off.
+	private static let untilConnected = "Until it's connected, Atelier can still install apps, but can't install updates on its own."
+
+	/// Whether the loopback VPN's app is Clash Mi, which Atelier opens to
+	/// connect or reconnect it (#92). LocalDevVPN has its own.
+	private var opensClashMi: Bool {
+		!setup.namesLocalDevVPN && setup.loopbackApp == .clashMi
 	}
 
 	/// Below the current step's card.
@@ -408,10 +423,27 @@ struct InstallSetupView: View {
 			ProgressView(value: 0)
 				.tint(.orange)
 			checkAgain(fill: .orange)
+		} else if needsAttention(.vpn), opensClashMi {
+			// Clash Mi doesn't switch back as LocalDevVPN does, so the card
+			// says how to come back (the mockup of 31 Dec 2026, #92).
+			cardTop("Clash Mi", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected")
+			cardText("Tap Connect", "Clash Mi opens and connects. Then tap \(Self.backToAtelier) at the top left to come back here.")
+			// Clash Mi can open without acting on the link when it wasn't
+			// running, as with Add Profile.
+			if setup.hasOpenedClashMiConnect {
+				Text("Clash Mi opened without connecting? Tap Connect again, or turn it on in Clash Mi.")
+					.font(.footnote)
+			} else {
+				explanation(Self.untilConnected)
+			}
+			ProgressView(value: 0)
+				.tint(.orange)
+			Button("Connect") { setup.connectClashMi() }
+				.buttonStyle(CardButtonStyle(fill: .orange))
 		} else if !setup.namesLocalDevVPN, needsAttention(.vpn) {
 			cardTop("Loopback VPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected")
-			Text("Your loopback VPN isn't connected, so Atelier can't reach iOS's install service. Until it is, Atelier can still install apps, but can't install updates on its own.")
-				.font(.subheadline)
+			cardText("Turn on your loopback VPN", "Atelier can't open its app for you. Turn it on there, then come back here.")
+			explanation(Self.untilConnected)
 			ProgressView(value: 0)
 				.tint(.orange)
 			checkAgain(fill: .orange)
@@ -457,8 +489,8 @@ struct InstallSetupView: View {
 			checkedAt
 		} else if needsAttention(.vpn) {
 			cardTop("LocalDevVPN", symbol: "exclamationmark.triangle.fill", tint: .orange, status: "Not connected")
-			Text("LocalDevVPN isn't connected, so Atelier can't reach iOS's install service. Until it is, Atelier can still install apps, but can't install updates on its own.")
-				.font(.subheadline)
+			cardText("Tap Connect", "LocalDevVPN connects, then switches back to Atelier by itself.")
+			explanation(Self.untilConnected)
 			ProgressView(value: 0)
 				.tint(.orange)
 			Button("Connect") { Task { _ = await setup.openLocalDevVPN() } }
@@ -557,7 +589,7 @@ struct InstallSetupView: View {
 	/// done, the next check finds the next fix, if any.
 	@ViewBuilder
 	private func fixContent(_ fix: RouteANetwork.ServiceFix) -> some View {
-		cardText(Self.headline(fix), Self.detail(fix))
+		cardText(Self.headline(fix, clashMi: opensClashMi), Self.detail(fix, clashMi: opensClashMi))
 		switch fix {
 		case .restart:
 			tryAgainButton(fill: .orange)
@@ -570,6 +602,12 @@ struct InstallSetupView: View {
 		case .reconnectVPN where setup.namesLocalDevVPN:
 			HStack(spacing: 10) {
 				Button("Open LocalDevVPN") { setup.openLocalDevVPNApp() }
+					.buttonStyle(CardButtonStyle(fill: .orange))
+				tryAgainButton(fill: CardButtonStyle.grey)
+			}
+		case .reconnectVPN where opensClashMi:
+			cardButtons {
+				Button("Reconnect") { setup.reconnectClashMi() }
 					.buttonStyle(CardButtonStyle(fill: .orange))
 				tryAgainButton(fill: CardButtonStyle.grey)
 			}
@@ -635,15 +673,16 @@ struct InstallSetupView: View {
 	/// 2026), as on the loopback VPN's card, Remove Setup and Settings › Installs.
 	private static let meanwhile = "Until it answers, Atelier can still install apps, but can't install updates on its own."
 
-	private static func headline(_ fix: RouteANetwork.ServiceFix) -> String {
+	private static func headline(_ fix: RouteANetwork.ServiceFix, clashMi: Bool) -> String {
 		switch fix {
 		case .restart: "Try again, then restart this \(ThisDevice.name)"
 		case .allowLocalNetwork: "Turn on Local Network for Atelier"
+		case .reconnectVPN where clashMi: "Reconnect Clash Mi"
 		case .reconnectVPN: "Reconnect \(LoopbackVPN.name)"
 		}
 	}
 
-	private static func detail(_ fix: RouteANetwork.ServiceFix) -> String {
+	private static func detail(_ fix: RouteANetwork.ServiceFix, clashMi: Bool) -> String {
 		switch fix {
 		case .restart:
 			"iOS's install service isn't answering, and Atelier couldn't find it on another port. Restarting the \(ThisDevice.name) starts it again. Then come back here."
@@ -651,17 +690,20 @@ struct InstallSetupView: View {
 			"iOS's install service isn't answering where it was, and without Local Network Atelier can't look for it elsewhere. Turn it on in Settings, then come back here."
 		case .reconnectVPN where LoopbackVPN.isLocalDevVPN:
 			"Nothing answered Atelier's connection, so LocalDevVPN may not be passing it. In LocalDevVPN, tap Disconnect, then Connect, then come back here."
+		case .reconnectVPN where clashMi:
+			"Nothing answered Atelier's connection, so Clash Mi may not be passing it. Reconnect turns it off and on again. Then tap \(backToAtelier) to come back here."
 		case .reconnectVPN:
 			"Nothing answered Atelier's connection, so your loopback VPN may not be passing it. Turn it off and on again, then come back here."
 		}
 	}
 
 	/// The island's second line for a fix, away from Atelier.
-	private static func islandDetail(_ fix: RouteANetwork.ServiceFix) -> String {
+	private static func islandDetail(_ fix: RouteANetwork.ServiceFix, clashMi: Bool) -> String {
 		switch fix {
 		case .restart: "Come back to Atelier and tap Try Again"
 		case .allowLocalNetwork: "In Settings, then come back to Atelier"
 		case .reconnectVPN where LoopbackVPN.isLocalDevVPN: "In LocalDevVPN, tap Disconnect, then Connect"
+		case .reconnectVPN where clashMi: "Turn Clash Mi off and on again"
 		case .reconnectVPN: "Turn your loopback VPN off and on again"
 		}
 	}
@@ -729,8 +771,8 @@ struct InstallSetupView: View {
 			case .unreachable, .ready:
 				// The card's headline, and what to do away from Atelier.
 				if let fix = setup.serviceFix {
-					headline = Self.headline(fix)
-					detail = Self.islandDetail(fix)
+					headline = Self.headline(fix, clashMi: opensClashMi)
+					detail = Self.islandDetail(fix, clashMi: opensClashMi)
 				}
 			}
 			return .init(title: "Wrapping up", symbol: "wifi", tint: .orange, status: "Problem",

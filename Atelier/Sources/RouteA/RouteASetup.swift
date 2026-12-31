@@ -28,6 +28,8 @@ final class RouteASetup {
 	static let portKey = "remotePairingPort"
 	/// Whether the setup's check has passed on this iPhone (Bool).
 	static let checkPassedKey = "setupCheckPassed"
+	/// The app whose VPN passed the check last (`LoopbackApp`, #92).
+	static let loopbackAppKey = "setupLoopbackApp"
 	/// Whether the setup's last question, automatic updates, has had its
 	/// answer (Bool): Turn On Automatic Updates or Not Now. It's asked once,
 	/// while they're off (3 Nov 2026).
@@ -62,6 +64,20 @@ final class RouteASetup {
 	/// Whether Add Profile has opened Clash Mi since launch: then the setup
 	/// says to tap it again if Clash Mi didn't ask to add the profile.
 	private(set) var hasOpenedClashMiProfile = false
+	/// Whether Connect has opened Clash Mi since launch: then the setup says
+	/// to tap it again if Clash Mi didn't connect (#92).
+	private(set) var hasOpenedClashMiConnect = false
+	/// The app whose VPN passed the check last, kept (#92).
+	private var lastLoopbackApp = UserDefaults.standard.string(forKey: RouteASetup.loopbackAppKey).flatMap(LoopbackApp.init(rawValue:))
+	/// The app of the VPN connected at the last check, if any.
+	private var connectedLoopbackApp: LoopbackApp?
+	/// The loopback VPN's app the setup opens: the connected VPN's, else
+	/// the one whose VPN passed the check last, while it's installed, else
+	/// what's installed, LocalDevVPN first (the mockup of 31 Dec 2026, #92).
+	var loopbackApp: LoopbackApp {
+		connectedLoopbackApp
+			?? LoopbackApp.offered(last: lastLoopbackApp, localDevVPNInstalled: hasLocalDevVPN, clashMiInstalled: hasClashMi)
+	}
 	/// Whether Atelier's text names LocalDevVPN (`LoopbackVPN`): it's
 	/// installed, and no other VPN is connected instead. Kept here too, so
 	/// the screens that read it follow it.
@@ -168,12 +184,16 @@ final class RouteASetup {
 		nameLoopbackVPN()
 	}
 
-	/// Names LocalDevVPN while it's installed and no other VPN is connected
-	/// instead; "your loopback VPN" otherwise (#72). It follows what
-	/// Atelier does: with nothing connected, an install opens LocalDevVPN
-	/// when it's there.
+	/// Names LocalDevVPN while it's connected, or installed with no other
+	/// VPN connected and no other app's VPN having passed the check since;
+	/// "your loopback VPN" otherwise (#72, #92). It follows what Atelier
+	/// does: with nothing connected, an install opens LocalDevVPN then.
+	/// Notes the connected VPN's app first, which `loopbackApp` goes by.
 	private func nameLoopbackVPN(among interfaces: [RouteANetwork.Interface] = RouteANetwork.interfaces()) {
-		let names = hasLocalDevVPN && !RouteANetwork.hasOtherVPN(among: interfaces)
+		let connected = LoopbackApp.connected(among: interfaces, clashMiInstalled: hasClashMi)
+		if connectedLoopbackApp != connected { connectedLoopbackApp = connected }
+		let names = hasLocalDevVPN && (RouteANetwork.isLocalDevVPN(among: interfaces)
+			|| (!RouteANetwork.hasOtherVPN(among: interfaces) && loopbackApp == .localDevVPN))
 		LoopbackVPN.isLocalDevVPN = names
 		if namesLocalDevVPN != names { namesLocalDevVPN = names }
 	}
@@ -221,6 +241,9 @@ final class RouteASetup {
 		hasPassedCheck = false
 		UserDefaults.standard.set(false, forKey: Self.checkPassedKey)
 		UserDefaults.standard.set(false, forKey: Self.autoUpdatesAskedKey)
+		lastLoopbackApp = nil
+		UserDefaults.standard.removeObject(forKey: Self.loopbackAppKey)
+		nameLoopbackVPN()
 	}
 
 	/// As kept; for a setup finished before it was kept, whether route A has
@@ -231,11 +254,22 @@ final class RouteASetup {
 		return defaults.object(forKey: developerModeCheckedAtKey) != nil || defaults.string(forKey: udidKey) != nil
 	}
 
-	/// Keeps that the check passed, once it has with the iPhone paired.
+	/// Keeps that the check passed, once it has with the iPhone paired,
+	/// and whose VPN it passed with, each time (#92).
 	private func notePassedCheck() {
-		guard !hasPassedCheck, isPaired, network == .ready else { return }
+		guard isPaired, network == .ready else { return }
+		noteLoopbackApp()
+		guard !hasPassedCheck else { return }
 		hasPassedCheck = true
 		UserDefaults.standard.set(true, forKey: Self.checkPassedKey)
+	}
+
+	private func noteLoopbackApp() {
+		let interfaces = RouteANetwork.interfaces()
+		guard let app = LoopbackApp.connected(among: interfaces, clashMiInstalled: hasClashMi), app != lastLoopbackApp else { return }
+		lastLoopbackApp = app
+		UserDefaults.standard.set(app.rawValue, forKey: Self.loopbackAppKey)
+		nameLoopbackVPN(among: interfaces)
 	}
 
 	/// Opens iOS Settings on its main page, where the path to Developer Mode
@@ -351,6 +385,19 @@ final class RouteASetup {
 	func addClashMiProfile() {
 		UIApplication.shared.open(LoopbackVPN.clashMiAddProfile)
 		hasOpenedClashMiProfile = true
+	}
+
+	/// Opens Clash Mi, which turns on its selected profile. It doesn't
+	/// switch back; the screen checks again when Atelier comes to the
+	/// front (#92).
+	func connectClashMi() {
+		UIApplication.shared.open(LoopbackVPN.clashMiConnect)
+		hasOpenedClashMiConnect = true
+	}
+
+	/// Opens Clash Mi, which turns itself off and on again (#92).
+	func reconnectClashMi() {
+		UIApplication.shared.open(LoopbackVPN.clashMiReconnect)
 	}
 
 	/// Opens Atelier's own page in Settings, which has its Local Network
@@ -596,7 +643,11 @@ final class RouteASetup {
 				self?.notePassedCheck()
 				return status
 			},
-			startVPN: { [weak self] in await self?.openLocalDevVPN() ?? false },
+			// LocalDevVPN, unless another app's VPN passed the check since (#92).
+			startVPN: { [weak self] in
+				guard let self, loopbackApp == .localDevVPN else { return false }
+				return await openLocalDevVPN()
+			},
 			device: IDeviceRouteA(),
 			profileDevices: { package in
 				// The profile signed into the app, which is the one iOS checks.
