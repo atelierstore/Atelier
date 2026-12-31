@@ -96,6 +96,16 @@ final class SourcesModel {
 		case failed(String)
 	}
 
+	/// The page of an added Dev source (31 Dec 2026): the sources its file
+	/// names that were new as the user opened it, those the user doesn't
+	/// have as they load, to add from there, and those they added there.
+	struct DevPage {
+		let url: URL
+		var new: Set<URL> = []
+		var named: [URL: NamedSource] = [:]
+		var addedHere: Set<URL> = []
+	}
+
 	/// What a link that opens the add sheet is for (#93).
 	enum LinkPurpose: Equatable {
 		/// The source alone.
@@ -108,6 +118,8 @@ final class SourcesModel {
 
 	/// Non-nil while the add sheet is showing.
 	var draft: Draft?
+	/// The Dev source whose page was opened last.
+	private(set) var devPage: DevPage?
 	/// What the link that opened the add sheet was for, as of the last
 	/// source added from the sheet (#93), when the sheet showed the app the
 	/// link is for: nil otherwise, as when no link opened it or the user
@@ -219,16 +231,30 @@ final class SourcesModel {
 		}
 	}
 
+	/// How many sources a Dev source has named since the user last looked
+	/// at what it gives them, for its row to say.
+	func newDevTargetCount(_ entry: DevSourceStore.Entry) -> Int {
+		_ = devBuildChanges
+		return library.newDevTargets(of: entry.url).count
+	}
+
+	/// The Dev source's file, as its last refresh read it.
+	func devSourceFile(at url: URL) -> Source? {
+		_ = devBuildChanges
+		return DevBuilds.store.source(for: url)
+	}
+
 	/// The added source at `url`, if the user has it.
 	func addedSource(at url: URL) -> SourceRecord? {
 		try? library.source(at: url)
 	}
 
-	/// The name of the source at `url`: its own once added, otherwise its
-	/// repo's or its site's, until it's read.
+	/// The name of the source at `url`: its own once added or read,
+	/// otherwise its repo's or its site's.
 	func sourceName(at url: URL) -> String {
 		if let source = addedSource(at: url) { return source.name }
-		if case .loaded(let preview)? = draft?.namedSources[url] { return preview.source.name }
+		if case .loaded(let preview)? = draft?.namedSources[url] ?? devPage?.named[url] { return preview.source.name }
+		if let name = library.devTargetName(of: url) { return name }
 		if let repo = GitHubRepo(sourceURL: url) { return repo.name }
 		if url.host == "raw.githubusercontent.com" {
 			let parts = url.path.split(separator: "/")
@@ -242,6 +268,67 @@ final class SourcesModel {
 		library.removeDevSource(at: entry.url)
 		devBuildChanges += 1
 		devSourceChanges += 1
+	}
+
+	/// Opens the page of the Dev source at `url`, as it is now.
+	func openDevSource(_ url: URL) {
+		devPage = DevPage(url: url)
+		showDevSource(url)
+	}
+
+	/// The page of the Dev source at `url` closed: what it marked New
+	/// isn't new any more when it opens again.
+	func closeDevSource(_ url: URL) {
+		if devPage?.url == url { devPage = nil }
+	}
+
+	/// What the page of the Dev source at `url` shows, as its file is now:
+	/// the sources it names that the user hasn't seen there yet are marked
+	/// New while the page is open, and no longer new for its row; those
+	/// the user doesn't have load, to show their names and add them.
+	func showDevSource(_ url: URL) {
+		guard devPage?.url == url else { return }
+		let new = library.newDevTargets(of: url)
+		if !new.isEmpty {
+			devPage?.new.formUnion(new)
+			library.markDevTargetsSeen(of: url)
+			devBuildChanges += 1
+		}
+		for target in DevBuilds.store.source(for: url)?.devTargets ?? [] where DevBuilds.serves(url, target) {
+			guard addedSource(at: target) == nil, devPage?.named[target] == nil else { continue }
+			devPage?.named[target] = .loading
+			Task {
+				let state: NamedSource
+				do {
+					let preview = try await library.preview(target.absoluteString)
+					library.rememberName(preview.source.name, of: target, namedBy: url)
+					devBuildChanges += 1
+					state = .loaded(preview)
+				} catch {
+					state = .failed(SourceLibrary.message(for: error))
+				}
+				// Only for the page still open.
+				guard devPage?.url == url else { return }
+				devPage?.named[target] = state
+			}
+		}
+	}
+
+	/// Adds a source the open Dev source's page names, with Include Dev
+	/// Builds on, as the add sheet does.
+	func addSourceFromDevPage(_ url: URL) {
+		guard case .loaded(let preview)? = devPage?.named[url] else { return }
+		do {
+			try library.add(preview, includingPrereleases: preview.source.listsOnlyPrereleases)
+			prereleaseSettingChanges += 1
+			DevBuilds.preferences.set(true, for: url)
+			devPage?.named[url] = nil
+			devPage?.addedHere.insert(url)
+			devBuildChanges += 1
+			devSourceChanges += 1
+		} catch {
+			devPage?.named[url] = .failed(SourceLibrary.message(for: error))
+		}
 	}
 
 	/// Lists a source's Dev builds or not. The catalog is built again by
@@ -452,7 +539,11 @@ final class SourcesModel {
 				// Only the sources the user has: one added later gets its
 				// switch from its menu.
 				let added = (draft?.includesDevBuilds ?? []).filter { addedSource(at: $0) != nil }
-				try library.addDevSource(preview, including: added)
+				var names: [URL: String] = [:]
+				for (url, state) in draft?.namedSources ?? [:] {
+					if case .loaded(let named) = state { names[url] = named.source.name }
+				}
+				try library.addDevSource(preview, including: added, names: names)
 				devBuildChanges += 1
 				devSourceChanges += 1
 				lastAddedLink = nil

@@ -614,12 +614,17 @@ struct DevSourceIcon: View {
 
 /// An added Dev source in Sources (30 Dec 2026): its name, the sources it
 /// has builds for, and when it last updated, or why it couldn't, with
-/// Sign In to GitHub when that's what it takes.
+/// Sign In to GitHub when that's what it takes. It says how many sources
+/// its file named since the user last opened its page (31 Dec 2026).
 struct DevSourceRow: View {
 	let entry: DevSourceStore.Entry
 	@Environment(SourcesModel.self) private var model
+	@Environment(\.dynamicTypeSize) private var typeSize
 
 	var body: some View {
+		let new = model.newDevTargetCount(entry)
+		// At the largest sizes, under the rest rather than beside it.
+		let badgeBelow = typeSize.isAccessibilitySize
 		HStack(spacing: 12) {
 			DevSourceIcon(size: 40)
 			VStack(alignment: .leading, spacing: 2) {
@@ -631,28 +636,54 @@ struct DevSourceRow: View {
 						.foregroundStyle(.secondary)
 						.lineLimit(1)
 				}
-				if let error = entry.refreshError {
-					Label {
-						Text(error)
-					} icon: {
-						Image(systemName: "exclamationmark.triangle.fill")
-							.foregroundStyle(.orange)
-					}
-					.font(.caption)
-					.lineLimit(2)
-					if entry.needsGitHubSignIn {
-						GitHubSignInButton()
-							.font(.subheadline)
-							.buttonStyle(.borderless)
-					}
-				} else if let refreshed = entry.lastRefreshedAt {
-					Text("Updated \(refreshed.formatted(.relative(presentation: .named)))")
-						.font(.caption)
-						.foregroundStyle(.secondary)
+				DevSourceStatus(entry: entry)
+				if new > 0, badgeBelow {
+					NewSourcesBadge(count: new)
 				}
 			}
 			.frame(maxWidth: .infinity, alignment: .leading)
+			if new > 0, !badgeBelow {
+				NewSourcesBadge(count: new)
+			}
 		}
 		.padding(.vertical, 2)
+	}
+}
+
+/// How many sources a Dev source named since the user last opened its
+/// page: "1 New".
+private struct NewSourcesBadge: View {
+	let count: Int
+
+	var body: some View {
+		NewBadge(text: "\(count) New", label: count == 1 ? "1 new source" : "\(count) new sources")
+	}
+}
+
+/// When a Dev source last updated, or why it couldn't, with Sign In to
+/// GitHub when that's what it takes: on its row and its page.
+struct DevSourceStatus: View {
+	let entry: DevSourceStore.Entry
+
+	var body: some View {
+		if let error = entry.refreshError {
+			Label {
+				Text(error)
+			} icon: {
+				Image(systemName: "exclamationmark.triangle.fill")
+					.foregroundStyle(.orange)
+			}
+			.font(.caption)
+			.lineLimit(2)
+			if entry.needsGitHubSignIn {
+				GitHubSignInButton()
+					.font(.subheadline)
+					.buttonStyle(.borderless)
+			}
+		} else if let refreshed = entry.lastRefreshedAt {
+			Text("Updated \(refreshed.formatted(.relative(presentation: .named)))")
+				.font(.caption)
+				.foregroundStyle(.secondary)
+		}
 	}
 }

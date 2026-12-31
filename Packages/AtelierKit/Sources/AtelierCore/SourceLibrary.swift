@@ -35,6 +35,14 @@ public final class SourceLibrary {
 		}
 	}
 
+	/// Who decides what's in the file at `url`: its site, or for a file
+	/// kept in a GitHub repo, as a Dev source usually is, the repo owner's
+	/// account rather than raw.githubusercontent.com.
+	public nonisolated static func domain(of url: URL) -> String {
+		if let file = GitHubFile(rawURL: url) { return "github.com/\(file.repo.owner)" }
+		return url.host ?? url.absoluteString
+	}
+
 	public enum Problem: Error, Equatable, CustomStringConvertible {
 		case alreadyAdded(name: String)
 		/// A source kept in a GitHub repo that only an account can read,
@@ -141,10 +149,19 @@ public final class SourceLibrary {
 
 	/// Keeps a Dev source (30 Dec 2026), with Include Dev Builds on for the
 	/// sources in `sources`, those the user kept it on for in the add sheet.
+	/// `names` are those of the sources it names that the user doesn't
+	/// have, as the sheet read them.
 	@discardableResult
-	public func addDevSource(_ preview: Preview, including sources: Set<URL>) throws -> DevSourceStore.Entry {
+	public func addDevSource(_ preview: Preview, including sources: Set<URL>, names: [URL: String] = [:]) throws -> DevSourceStore.Entry {
 		if let existing = devSources.entry(for: preview.url) { throw Problem.alreadyAdded(name: existing.name) }
-		let entry = DevSourceStore.Entry(url: preview.url, name: preview.source.name, addedAt: now(), lastRefreshedAt: now())
+		let entry = DevSourceStore.Entry(
+			url: preview.url,
+			name: preview.source.name,
+			addedAt: now(),
+			lastRefreshedAt: now(),
+			seenTargets: preview.source.devTargets,
+			targetNames: names.isEmpty ? nil : Dictionary(uniqueKeysWithValues: names.map { ($0.key.absoluteString, $0.value) })
+		)
 		try devSources.store(preview.fetched.data, for: preview.url)
 		try devSources.save(entry)
 		for url in sources { devBuilds.set(true, for: url) }
@@ -160,6 +177,43 @@ public final class SourceLibrary {
 	/// The Dev sources the user added, in that order.
 	public func devSourceEntries() -> [DevSourceStore.Entry] {
 		devSources.entries()
+	}
+
+	/// The sources the Dev source at `url` has named since the user last
+	/// looked at what it gives them (31 Dec 2026), in its file's order. For
+	/// one added before Atelier kept track, the sources it names that the
+	/// user doesn't have.
+	public func newDevTargets(of url: URL) -> [URL] {
+		guard let entry = devSources.entry(for: url), let targets = devSources.source(for: url)?.devTargets else { return [] }
+		guard let seen = entry.seenTargets else {
+			let added = Set(((try? sources()) ?? []).map(\.url))
+			return targets.filter { !added.contains($0) }
+		}
+		return targets.filter { !seen.contains($0) }
+	}
+
+	/// The user has seen what the Dev source at `url` gives each source its
+	/// file names now: none is new any more.
+	public func markDevTargetsSeen(of url: URL) {
+		guard var entry = devSources.entry(for: url), let targets = devSources.source(for: url)?.devTargets, entry.seenTargets != targets else { return }
+		entry.seenTargets = targets
+		try? devSources.save(entry)
+	}
+
+	/// Keeps the name of a source the Dev source at `url` names, which the
+	/// user doesn't have, as Atelier just read it.
+	public func rememberName(_ name: String, of target: URL, namedBy url: URL) {
+		guard var entry = devSources.entry(for: url), entry.name(of: target) != name else { return }
+		var names = entry.targetNames ?? [:]
+		names[target.absoluteString] = name
+		entry.targetNames = names
+		try? devSources.save(entry)
+	}
+
+	/// The name Atelier last read for the source at `url`, which a Dev
+	/// source names and the user doesn't have.
+	public func devTargetName(of url: URL) -> String? {
+		devSources.entries().lazy.compactMap { $0.name(of: url) }.first
 	}
 
 	/// Removes a Dev source. A source no other Dev source has builds for
@@ -317,7 +371,7 @@ public final class SourceLibrary {
 		let url = record.url
 		do {
 			try devSources.store(data, for: url)
-			try devSources.save(DevSourceStore.Entry(url: url, name: source.name, addedAt: record.addedAt, lastRefreshedAt: now()))
+			try devSources.save(DevSourceStore.Entry(url: url, name: source.name, addedAt: record.addedAt, lastRefreshedAt: now(), seenTargets: source.devTargets))
 			let added = Set(try sources().map(\.url))
 			for target in source.devTargets where added.contains(target) {
 				devBuilds.set(true, for: target)
