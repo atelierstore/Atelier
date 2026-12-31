@@ -29,6 +29,15 @@ public enum LoopbackVPN {
 
 	// MARK: Clash Mi
 
+	/// Turns on Clash Mi's selected profile, opening Clash Mi
+	/// (`lib/screens/scheme_handler.dart`). Clash Mi doesn't switch back, so
+	/// the setup says to tap ◀ Atelier (#92).
+	public static let clashMiConnect = URL(string: "clashmi://connect")!
+
+	/// Turns Clash Mi off and on again, opening it, as `clashMiConnect`
+	/// does (#92).
+	public static let clashMiReconnect = URL(string: "clashmi://reconnect")!
+
 	/// Clash Mi's App Store page. Clash Mi is free and open source (mihomo),
 	/// and the setup offers it to whoever doesn't have LocalDevVPN (the
 	/// mockup of 27 Dec 2026).
@@ -48,6 +57,32 @@ public enum LoopbackVPN {
 		allowed.insert(charactersIn: "-._~")
 		let encoded = profile.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed) ?? profile.absoluteString
 		return URL(string: "clashmi://install-config?url=\(encoded)&name=Atelier")!
+	}
+}
+
+/// The app whose VPN the setup opens when the loopback VPN is off (#92):
+/// LocalDevVPN, Clash Mi, or another app Atelier can't open.
+public enum LoopbackApp: String, Sendable {
+	case localDevVPN, clashMi, other
+
+	/// The app of the VPN connected among `interfaces`: LocalDevVPN by its
+	/// tunnel's address, else Clash Mi while it's installed, else another
+	/// app. Nil with no VPN connected.
+	public static func connected(among interfaces: [RouteANetwork.Interface], clashMiInstalled: Bool) -> LoopbackApp? {
+		if RouteANetwork.isLocalDevVPN(among: interfaces) { return .localDevVPN }
+		guard RouteANetwork.hasOtherVPN(among: interfaces) else { return nil }
+		return clashMiInstalled ? .clashMi : .other
+	}
+
+	/// The app to offer: the one whose VPN passed the check last, while
+	/// it's still installed, else what's installed, LocalDevVPN first.
+	public static func offered(last: LoopbackApp?, localDevVPNInstalled: Bool, clashMiInstalled: Bool) -> LoopbackApp {
+		switch last {
+		case .localDevVPN? where localDevVPNInstalled: .localDevVPN
+		case .clashMi? where clashMiInstalled: .clashMi
+		case .other?: .other
+		default: localDevVPNInstalled ? .localDevVPN : clashMiInstalled ? .clashMi : .other
+		}
 	}
 }
 
