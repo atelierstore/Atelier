@@ -1,15 +1,33 @@
 # Atelier's loopback VPN for Clash Mi: what this iPhone sends to 10.7.0.1
 # comes back to it (mihomo's tun.loopback-address), so Atelier reaches iOS's
-# install service on it; everything else goes on as it would without the VPN.
+# install service on it. Only that and DNS go through Clash Mi; everything
+# else goes around it, as without the VPN.
 # Settings › Installs › Setup adds it. https://atelierstore.app
 mode: rule
 # No proxy: Clash Mi only takes a profile that has this key.
 proxies: []
 rules:
   - MATCH,DIRECT
+# Real addresses, so apps connect around Clash Mi. Clash Mi keeps this when
+# the profile's Core Overwrite is "Built-in - No Overwrite", as the setup
+# adds it.
+dns:
+  enable: true
+  ipv6: true
+  enhanced-mode: redir-host
+  nameserver:
+    - system
+    - 1.1.1.1
+    - 8.8.8.8
+    - https://1.1.1.1/dns-query
 tun:
   enable: true
   stack: gvisor
   auto-route: true
+  # Only 10.7.0.1, and Clash Mi's own range: its DNS server, and the fake
+  # addresses its own DNS gives when it overwrites the profile's.
+  route-address:
+    - 10.7.0.1/32
+    - 172.19.0.0/16
   loopback-address:
     - 10.7.0.1
