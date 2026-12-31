@@ -1008,6 +1008,10 @@ private struct TestActionsSection: View {
 	@State private var report: String?
 	/// What Expire Apple's Tokens did (#182).
 	@State private var tokensExpired: String?
+	/// What the lockdown pairing test found (atelierstore/Atelier#85).
+	@State private var pairTest: String?
+	/// Whether the lockdown pairing test is running.
+	@State private var pairTestRunning = false
 
 	var body: some View {
 		if shown {
@@ -1071,12 +1075,38 @@ private struct TestActionsSection: View {
 						}
 					}
 				}
+				// Whether the iPhone can make its own lockdown pairing
+				// record, for a no-VPN install (atelierstore/Atelier#85).
+				Button {
+					pairTestRunning = true
+					pairTest = nil
+					Task {
+						let report = await LockdownPairTest.run()
+						pairTest = report
+						pairTestRunning = false
+					}
+				} label: {
+					VStack(alignment: .leading, spacing: 2) {
+						Text("Test Lockdown Pairing")
+						if pairTestRunning {
+							Text("Running… keep Atelier open.")
+								.font(.footnote)
+								.foregroundStyle(.secondary)
+						} else if let pairTest {
+							Text(pairTest)
+								.font(.footnote)
+								.foregroundStyle(.secondary)
+								.textSelection(.enabled)
+						}
+					}
+				}
+				.disabled(pairTestRunning)
 				// The first launch's welcome and Get Ready, again (#21).
 				Button("Show Welcome") { Welcome.shared.show() }
 			} header: {
 				Text("Test Actions")
 			} footer: {
-				Text("For Setup's Local Network fix, pick Refused and turn Local Network off for Atelier. Run Background Check does what iOS's background refresh does: refreshes your sources, downloads updates ahead on Wi-Fi, and notifies. With Install updates automatically on, it runs automatic updates instead, which install what they can by themselves. It forgets which updates and news it already told you about first, so they're told again. Expire Apple’s Tokens makes each Apple ID’s sign-in token expire now, so its page asks you to Sign In Again. Show Welcome opens the welcome and Get Ready as on the first launch. Tapping Version seven times again hides this section and turns everything in it off.")
+				Text("For Setup's Local Network fix, pick Refused and turn Local Network off for Atelier. Run Background Check does what iOS's background refresh does: refreshes your sources, downloads updates ahead on Wi-Fi, and notifies. With Install updates automatically on, it runs automatic updates instead, which install what they can by themselves. It forgets which updates and news it already told you about first, so they're told again. Expire Apple’s Tokens makes each Apple ID’s sign-in token expire now, so its page asks you to Sign In Again. Test Lockdown Pairing checks whether this \(ThisDevice.name) can make its own lockdown pairing record, for installing with no VPN (atelierstore/Atelier#85); turn LocalDevVPN on and stay on Wi-Fi, then read the result below the button. Show Welcome opens the welcome and Get Ready as on the first launch. Tapping Version seven times again hides this section and turns everything in it off.")
 			}
 		}
 	}
