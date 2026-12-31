@@ -35,19 +35,23 @@ public enum LoopbackVPN {
 	public static let clashMiAppStore = URL(string: "https://apps.apple.com/app/id6744321968")!
 
 	/// Atelier's profile for Clash Mi, on its website: mihomo's
-	/// `tun.loopback-address` for 10.7.0.1 and no proxy, so only what
-	/// Atelier sends to 10.7.0.1 comes back, and the rest goes out as it
-	/// would without the VPN. BariStore's profile is the same.
+	/// `tun.loopback-address` for 10.7.0.1 and no proxy, so what Atelier
+	/// sends to 10.7.0.1 comes back. Its tunnel carries only 10.7.0.1 and
+	/// Clash Mi's own 172.19.0.0/16, and its DNS answers with real
+	/// addresses, so other apps' traffic goes around Clash Mi (#91).
 	public static let profile = URL(string: "https://atelierstore.app/loopback.yaml")!
 
 	/// Opens Clash Mi's Add Profile screen with `profile` filled in, named
-	/// Atelier, as BariStore's website does. The user still taps Add there,
-	/// chooses it and connects; Clash Mi doesn't switch back.
+	/// Atelier. The user still taps Add there, chooses it and connects;
+	/// Clash Mi doesn't switch back. `overwrite=false` sets its Core Overwrite
+	/// to "Built-in - No Overwrite", so it keeps the profile's DNS rather than putting its
+	/// own over it, whose fake addresses take every app's traffic through
+	/// Clash Mi (#91).
 	public static var clashMiAddProfile: URL {
 		var allowed = CharacterSet.alphanumerics
 		allowed.insert(charactersIn: "-._~")
 		let encoded = profile.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed) ?? profile.absoluteString
-		return URL(string: "clashmi://install-config?url=\(encoded)&name=Atelier")!
+		return URL(string: "clashmi://install-config?url=\(encoded)&name=Atelier&overwrite=false")!
 	}
 }
 

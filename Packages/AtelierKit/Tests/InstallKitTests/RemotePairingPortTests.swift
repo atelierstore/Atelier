@@ -249,7 +249,7 @@ final class RemotePairingPortTests: XCTestCase {
 
 	func testClashMiAddsAteliersProfileByItsLink() {
 		XCTAssertEqual(LoopbackVPN.clashMiAddProfile.absoluteString,
-		               "clashmi://install-config?url=https%3A%2F%2Fatelierstore.app%2Floopback.yaml&name=Atelier")
+		               "clashmi://install-config?url=https%3A%2F%2Fatelierstore.app%2Floopback.yaml&name=Atelier&overwrite=false")
 		XCTAssertEqual(LoopbackVPN.clashMiAppStore.absoluteString, "https://apps.apple.com/app/id6744321968")
 	}
 
