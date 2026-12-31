@@ -71,6 +71,7 @@ struct DevSourcePage: View {
 		.navigationBarTitleDisplayMode(.inline)
 		.refreshable { await model.refreshAll() }
 		.onAppear { model.openDevSource(url) }
+		.onDisappear { model.closeDevSource(url) }
 		// Read again with a refresh: a source it names now shows, as new.
 		.onChange(of: file?.devTargets) { model.showDevSource(url) }
 		.onChange(of: entry == nil) { _, gone in

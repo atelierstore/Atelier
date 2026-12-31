@@ -276,6 +276,12 @@ final class SourcesModel {
 		showDevSource(url)
 	}
 
+	/// The page of the Dev source at `url` closed: what it marked New
+	/// isn't new any more when it opens again.
+	func closeDevSource(_ url: URL) {
+		if devPage?.url == url { devPage = nil }
+	}
+
 	/// What the page of the Dev source at `url` shows, as its file is now:
 	/// the sources it names that the user hasn't seen there yet are marked
 	/// New while the page is open, and no longer new for its row; those

@@ -538,6 +538,9 @@ struct NamedSourceSection: View {
 struct NewBadge: View {
 	let text: String
 	let label: String
+	/// A darker blue than the system's, which white text this small is
+	/// hard to read on (4:1, where 4.5:1 is the least): 5.8:1.
+	private static let blue = Color(red: 0, green: 0x62 / 255, blue: 0xCC / 255)
 
 	var body: some View {
 		Text(text)
@@ -546,7 +549,7 @@ struct NewBadge: View {
 			.foregroundStyle(.white)
 			.padding(.horizontal, 6)
 			.padding(.vertical, 2)
-			.background(.blue, in: Capsule())
+			.background(Self.blue, in: Capsule())
 			.accessibilityLabel(label)
 	}
 }
