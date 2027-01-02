@@ -101,6 +101,7 @@ https://raw.githubusercontent.com/atelierstore/Atelier/source/source.json
 - `project.yml`: the XcodeGen spec the Xcode project is generated from. The `.xcodeproj` isn't committed.
 - `infra/manifest-worker/`: the HTTPS manifest endpoint route B installs need (a Cloudflare Worker).
 - `infra/website/`: Atelier's website, static pages served by a second Cloudflare Worker: the home page, with the ways to install Atelier, the sideload page (`/sideload`) with its unsigned IPA and its source for people who sign it themselves, and `https://` pages for Atelier's install, source, app and search links (`/install?url=…`, `/source?url=…`, `/viewapp?bundleid=…`, `/search?q=…`), which open the `atelier://` links from places that don't open them, such as chat apps, and show the app or source, which the Worker reads from the IPA or the source; see [its README](infra/website/README.md).
+- `infra/sign-in-check/`: the scheduled check of Apple's sign-in (see [CI](#ci)).
 - `scripts/sign_ipa.py`: signs a built app with a certificate and profile, the way Feather does. CI uses it.
 - `scripts/update_source.py`, `scripts/publish_release.py` and `release/`: the release pipeline (see [Releases](#releases)).
 
@@ -128,6 +129,8 @@ CI runs on GitHub Actions for each new commit on a pull request into main, and f
 - A pull request that only changes docs, release notes, the Workers or the release scripts runs just their checks and builds no IPA.
 - Builds take `IDevice.xcframework` and SwiftPM's clones from caches that main's builds keep, so a pull request that changes `Packages/IDeviceBridge` builds it from source until it's merged.
 - Pull requests from forks get none of the repo's secrets, so their builds aren't signed, and they wait for a maintainer's approval before they run.
+
+The *Sign-in check* workflow (`.github/workflows/sign-in-check.yml`) sends Apple's first password step through each anisette server a new sign-in tries, every 6 hours, with a made-up address and Atelier's own sign-in code. When no route gets through, or Apple turns away one that got through before, it opens an issue labelled `sign-in check`, or comments on the open one ([its README](infra/sign-in-check/README.md)).
 
 ## Releases
 

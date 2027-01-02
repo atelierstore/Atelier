@@ -17,3 +17,4 @@
 - Atelier's website has the loopback profile for Clash Mi that the setup adds, at atelierstore.app/loopback.yaml (#78).
 - The website keeps the certificate page's signed copies of Atelier for iOS to install, as it does Atelier itself (#76).
 - A build whose signing fails, as it does once the certificate in CI's secrets has expired, still shares its unsigned IPA, and the certificate page signs one of those builds when its link names it (`?ipa=`), for trying a pull request's Atelier (#76).
+- A scheduled check sends Apple's first sign-in step through each server a new sign-in tries, every 6 hours, with a made-up address and Atelier's own sign-in code, and opens an issue when Apple starts turning them away, so a change of Apple's shows before users meet it (#66, #81).
